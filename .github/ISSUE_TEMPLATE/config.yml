@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions & Q&A
+    url: https://github.com/snapshotty/snapshotty/discussions
+    about: Ask questions, share automation recipes, or discuss ideas with the community.
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/snapshotty/snapshotty/security/advisories/new
+    about: Privately report security vulnerabilities (do not open a public issue).

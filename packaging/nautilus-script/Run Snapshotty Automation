@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# File-manager context-menu action ("Run Snapshotty Automation…") for Nautilus / Nemo.
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:$PATH"
+
+ARGS=()
+if [[ -n "${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}" ]]; then
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && ARGS+=("--file" "$line")
+  done <<< "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"
+else
+  for f in "$@"; do
+    [[ -n "$f" ]] && ARGS+=("--file" "$f")
+  done
+fi
+
+if [[ ${#ARGS[@]} -eq 0 ]]; then
+  exit 0
+fi
+
+exec snapshotty trigger file-picker "${ARGS[@]}"

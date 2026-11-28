@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  hygiene:
+    name: Hygiene, Format & Metadata
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install metadata validators
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream
+
+      - name: Install rustfmt
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Brand cleanliness audit
+        run: bash scripts/check-brand-cleanliness.sh
+
+      - name: Validate desktop & AppStream files
+        run: |
+          desktop-file-validate packaging/snapshotty.desktop packaging/snapshotty-autostart.desktop
+          appstreamcli validate --no-net packaging/app.snapshotty.Snapshotty.metainfo.xml
+
+      - name: Check shell script syntax
+        run: |
+          bash -n scripts/install-local.sh
+          bash -n scripts/uninstall-local.sh
+          bash -n scripts/verify-parity.sh
+          bash -n scripts/check-brand-cleanliness.sh
+          bash -n "packaging/nautilus-script/Run Snapshotty Automation"
+
+  build-and-test:
+    name: Build, Clippy, Test & Docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-4-dev \
+            libcairo2-dev \
+            libpango1.0-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libsqlite3-dev \
+            libssl-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            ffmpeg \
+            tesseract-ocr \
+            tesseract-ocr-eng
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Rustdoc check
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked

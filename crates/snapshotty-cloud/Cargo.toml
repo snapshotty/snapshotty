@@ -1,0 +1,33 @@
+[package]
+name = "snapshotty-cloud"
+description = "Cloud upload providers (S3/R2, ImgBB, Google Drive, Custom HTTP/.sxcu), link formatting, and encrypted credential transfer for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hmac.workspace = true
+image.workspace = true
+pbkdf2.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+snapshotty-config = { path = "../snapshotty-config" }
+snapshotty-db = { path = "../snapshotty-db" }
+
+[dev-dependencies]
+tempfile.workspace = true

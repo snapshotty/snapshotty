@@ -1,0 +1,12 @@
+pub mod annotate_ui;
+pub mod backend;
+pub mod design_system;
+pub mod history;
+pub mod ipc;
+pub mod onboarding_ui;
+pub mod overlays;
+pub mod preferences_ui;
+pub mod quick_access;
+pub mod state;
+pub mod tray;
+pub mod video_editor_ui;

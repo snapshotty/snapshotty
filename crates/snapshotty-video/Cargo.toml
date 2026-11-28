@@ -1,0 +1,33 @@
+[package]
+name = "snapshotty-video"
+description = "Non-destructive studio video and GIF editor with 3-axis timeline, smart auto-zoom, cursor motion blur, PiP camera, and captions for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+cairo-rs.workspace = true
+chrono.workspace = true
+gif.workspace = true
+image.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+snapshotty-config = { path = "../snapshotty-config" }
+snapshotty-db = { path = "../snapshotty-db" }
+snapshotty-media = { path = "../snapshotty-media" }
+snapshotty-annotate = { path = "../snapshotty-annotate" }
+
+[dev-dependencies]
+tempfile.workspace = true

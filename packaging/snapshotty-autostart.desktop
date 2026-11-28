@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Snapshotty Background Service
+Comment=Starts Snapshotty tray, global shortcuts, CLI socket, and event automations
+Exec=snapshotty daemon
+TryExec=snapshotty
+Icon=snapshotty
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

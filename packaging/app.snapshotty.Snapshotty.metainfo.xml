@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.snapshotty.Snapshotty</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>BSD-3-Clause</project_license>
+  <name>Snapshotty</name>
+  <summary>Native Linux screenshot, screen recording, annotation, video editing, and automation suite</summary>
+
+  <description>
+    <p>
+      Snapshotty is a fast, native Linux desktop suite built in Rust and GTK4 for Wayland and X11.
+      Capture regions, windows, monitors, scrolling pages, or smart UI elements; annotate with
+      19 tools and polished device mockups; record smooth screen videos with non-destructive
+      studio editing, smart auto-zoom, cursor motion blur, and captions; or automate workflows
+      through visual node graphs, CLI, and an integrated MCP server.
+    </p>
+    <ul>
+      <li>Interactive area capture with magnifier loupe, inline annotations, scrolling capture, color picker, and screen edge ruler</li>
+      <li>Annotation Studio with 19 tools, backgrounds, wallpapers, 3D mockups, filters, OCR, redaction, and translation</li>
+      <li>PipeWire/GStreamer and FFmpeg screen recording with studio video editor, cursor telemetry, PiP camera, captions, and GIF export</li>
+      <li>Floating Quick Access overlay, pin-to-screen windows, searchable capture history, and cloud sharing (S3/R2, ImgBB, Google Drive, Custom HTTP/.sxcu)</li>
+      <li>Visual workflow automation editor, JSON-capable CLI, deep links, and Model Context Protocol (MCP) server</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">snapshotty.desktop</launchable>
+  <icon type="stock">snapshotty</icon>
+
+  <url type="homepage">https://github.com/snapshotty/snapshotty</url>
+  <url type="bugtracker">https://github.com/snapshotty/snapshotty/issues</url>
+  <url type="vcs-browser">https://github.com/snapshotty/snapshotty</url>
+
+  <developer id="app.snapshotty">
+    <name>Snapshotty Contributors</name>
+  </developer>
+
+  <categories>
+    <category>Graphics</category>
+    <category>2DGraphics</category>
+    <category>Photography</category>
+  </categories>
+
+  <keywords>
+    <keyword>screenshot</keyword>
+    <keyword>screen recorder</keyword>
+    <keyword>annotation</keyword>
+    <keyword>video editor</keyword>
+    <keyword>ocr</keyword>
+    <keyword>wayland</keyword>
+    <keyword>gif</keyword>
+    <keyword>automation</keyword>
+  </keywords>
+
+  <provides>
+    <binary>snapshotty</binary>
+    <binary>snapshotty-app</binary>
+  </provides>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="1.0.0" date="2026-11-28">
+      <description>
+        <p>Initial public open-source release of Snapshotty.</p>
+      </description>
+    </release>
+  </releases>
+</component>

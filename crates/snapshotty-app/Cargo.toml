@@ -1,0 +1,96 @@
+[package]
+name = "snapshotty-app"
+description = "Native Linux GTK4 desktop application and daemon for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "snapshotty-app"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+arboard.workspace = true
+ashpd.workspace = true
+cairo-rs.workspace = true
+chrono.workspace = true
+clap.workspace = true
+gdk4-wayland.workspace = true
+gdk4-x11.workspace = true
+gstreamer.workspace = true
+gstreamer-app.workspace = true
+gstreamer-audio.workspace = true
+gstreamer-pbutils.workspace = true
+gstreamer-video.workspace = true
+gtk4.workspace = true
+image.workspace = true
+ksni.workspace = true
+libc.workspace = true
+pango.workspace = true
+pangocairo.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+wayland-client.workspace = true
+x11rb.workspace = true
+zbus.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+snapshotty-proto = { path = "../snapshotty-proto" }
+snapshotty-measure = { path = "../snapshotty-measure" }
+snapshotty-config = { path = "../snapshotty-config" }
+snapshotty-db = { path = "../snapshotty-db" }
+snapshotty-cloud = { path = "../snapshotty-cloud" }
+snapshotty-media = { path = "../snapshotty-media" }
+snapshotty-scroll = { path = "../snapshotty-scroll" }
+snapshotty-annotate = { path = "../snapshotty-annotate" }
+snapshotty-video = { path = "../snapshotty-video" }
+snapshotty-agent = { path = "../snapshotty-agent" }
+snapshotty-automations = { path = "../snapshotty-automations" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[package.metadata.deb]
+name = "snapshotty"
+maintainer = "Snapshotty Contributors <opensource@snapshotty.app>"
+copyright = "2026, Snapshotty Contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = "Native Linux screenshots, screen recording, annotation, studio video editing, OCR, cloud upload, CLI/MCP and workflow automations."
+section = "graphics"
+priority = "optional"
+depends = "$auto, ffmpeg, tesseract-ocr, pipewire, xdg-desktop-portal, wl-clipboard"
+assets = [
+    ["../../target/release/snapshotty-app", "usr/bin/snapshotty-app", "755"],
+    ["../../target/release/snapshotty", "usr/bin/snapshotty", "755"],
+    ["../../packaging/snapshotty.desktop", "usr/share/applications/snapshotty.desktop", "644"],
+    ["../../packaging/app.snapshotty.Snapshotty.metainfo.xml", "usr/share/metainfo/app.snapshotty.Snapshotty.metainfo.xml", "644"],
+    ["../../packaging/snapshotty-autostart.desktop", "etc/xdg/autostart/snapshotty-autostart.desktop", "644"],
+    ["../../assets/icons/hicolor/16x16/apps/snapshotty.png", "usr/share/icons/hicolor/16x16/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/22x22/apps/snapshotty.png", "usr/share/icons/hicolor/22x22/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/24x24/apps/snapshotty.png", "usr/share/icons/hicolor/24x24/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/32x32/apps/snapshotty.png", "usr/share/icons/hicolor/32x32/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/48x48/apps/snapshotty.png", "usr/share/icons/hicolor/48x48/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/64x64/apps/snapshotty.png", "usr/share/icons/hicolor/64x64/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/96x96/apps/snapshotty.png", "usr/share/icons/hicolor/96x96/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/128x128/apps/snapshotty.png", "usr/share/icons/hicolor/128x128/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/192x192/apps/snapshotty.png", "usr/share/icons/hicolor/192x192/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/256x256/apps/snapshotty.png", "usr/share/icons/hicolor/256x256/apps/snapshotty.png", "644"],
+    ["../../assets/icons/hicolor/512x512/apps/snapshotty.png", "usr/share/icons/hicolor/512x512/apps/snapshotty.png", "644"],
+    ["../../assets/icons/snapshotty.svg", "usr/share/icons/hicolor/scalable/apps/snapshotty.svg", "644"],
+    ["../../assets/icons/snapshotty-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/snapshotty-symbolic.svg", "644"],
+    ["../../assets/branding/*.png", "usr/share/snapshotty/branding/", "644"],
+    ["../../assets/sounds/*.ogg", "usr/share/snapshotty/sounds/", "644"],
+    ["../../assets/wallpapers/*.jpg", "usr/share/snapshotty/wallpapers/", "644"],
+    ["../../gnome-extension/snapshotty-shell@snapshotty.app/*", "usr/share/gnome-shell/extensions/snapshotty-shell@snapshotty.app/", "644"],
+]

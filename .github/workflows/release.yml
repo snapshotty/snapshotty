@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (optional dry-run when invoked manually)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux-x86_64:
+    name: Build Linux x86_64 binaries & .deb
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-4-dev \
+            libcairo2-dev \
+            libpango1.0-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libsqlite3-dev \
+            libssl-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            desktop-file-utils \
+            appstream
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-deb
+        run: cargo install cargo-deb --locked
+
+      - name: Validate packaging metadata
+        run: |
+          desktop-file-validate packaging/snapshotty.desktop packaging/snapshotty-autostart.desktop
+          appstreamcli validate --no-net packaging/app.snapshotty.Snapshotty.metainfo.xml
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p snapshotty-cli -p snapshotty-app
+
+      - name: Build Debian package
+        run: cargo deb -p snapshotty-app --no-build
+
+      - name: Package release archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME:-${{ inputs.tag || 'snapshot' }}}"
+          STAGE="dist/snapshotty-${TAG}-linux-x86_64"
+          mkdir -p "$STAGE/bin" "$STAGE/packaging" "$STAGE/assets" "$STAGE/gnome-extension"
+          cp target/release/snapshotty target/release/snapshotty-app "$STAGE/bin/"
+          cp LICENSE README.md CHANGELOG.md "$STAGE/"
+          cp -r packaging/* "$STAGE/packaging/"
+          cp -r assets/* "$STAGE/assets/"
+          cp -r gnome-extension/* "$STAGE/gnome-extension/"
+          cp scripts/install-local.sh scripts/uninstall-local.sh "$STAGE/"
+
+          tar -C dist -cJf "dist/snapshotty-${TAG}-linux-x86_64.tar.xz" "snapshotty-${TAG}-linux-x86_64"
+          cp target/debian/*.deb dist/
+
+          (
+            cd dist
+            sha256sum *.tar.xz *.deb > SHA256SUMS.txt
+          )
+          ls -lh dist/
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshotty-linux-x86_64
+          path: |
+            dist/*.tar.xz
+            dist/*.deb
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/*.tar.xz
+            dist/*.deb
+            dist/SHA256SUMS.txt

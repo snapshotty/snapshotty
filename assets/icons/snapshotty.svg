@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3A3C48"/>
+      <stop offset="0.45" stop-color="#1B1C2B"/>
+      <stop offset="1" stop-color="#14123A"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#A5B4FC" stop-opacity="0.4"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="0.55" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="brk" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <clipPath id="iris"><circle cx="128" cy="128" r="70"/></clipPath>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#base)"/>
+  <rect x="16.8" y="16.8" width="222.4" height="222.4" rx="55.2" fill="none" stroke="url(#rim)" stroke-width="1.6"/>
+  <circle cx="128" cy="128" r="74" fill="#6366F1" opacity="0.45" filter="url(#glow)"/>
+  <circle cx="128" cy="128" r="70" fill="url(#glass)"/>
+  <circle cx="128" cy="128" r="70" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.2"/>
+  <g clip-path="url(#iris)"><path d="M152.00 128.00L152.00 193.76M140.00 148.78L83.05 181.66M116.00 148.78L59.05 115.91M104.00 128.00L104.00 62.24M116.00 107.22L172.95 74.34M140.00 107.22L196.95 140.09" stroke="#14123A" stroke-width="5" stroke-linecap="butt" fill="none"/></g>
+  <circle cx="128" cy="128" r="24" fill="#14123A"/>
+  <path d="M60 78V64a8 8 0 0 1 8-8h14M174 56h14a8 8 0 0 1 8 8v14M196 178v14a8 8 0 0 1-8 8h-14M82 200H68a8 8 0 0 1-8-8v-14"
+        fill="none" stroke="url(#brk)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

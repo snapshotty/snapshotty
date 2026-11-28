@@ -1,0 +1,93 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/snapshotty-core",
+    "crates/snapshotty-proto",
+    "crates/snapshotty-measure",
+    "crates/snapshotty-config",
+    "crates/snapshotty-db",
+    "crates/snapshotty-cloud",
+    "crates/snapshotty-media",
+    "crates/snapshotty-scroll",
+    "crates/snapshotty-annotate",
+    "crates/snapshotty-video",
+    "crates/snapshotty-agent",
+    "crates/snapshotty-automations",
+    "crates/snapshotty-cli",
+    "crates/snapshotty-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "BSD-3-Clause"
+authors = ["Snapshotty Contributors"]
+repository = "https://github.com/snapshotty/snapshotty"
+homepage = "https://github.com/snapshotty/snapshotty"
+documentation = "https://github.com/snapshotty/snapshotty#readme"
+readme = "README.md"
+keywords = ["screenshot", "screen-recorder", "wayland", "gtk4", "linux"]
+categories = ["multimedia::images", "multimedia::video", "command-line-utilities"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4", "v5", "serde"] }
+sha2 = "0.10"
+hmac = "0.12"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["simple"] }
+base64 = "0.22"
+rand = "0.8"
+regex = "1.11"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1.43", features = ["full"] }
+rayon = "1.10"
+dirs = "6.0"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+gif = "0.13"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.32", features = ["modern_sqlite"] }
+ureq = { version = "2.10", default-features = false, features = ["native-tls", "json", "charset"] }
+native-tls = "0.2"
+clap = { version = "4.5", features = ["derive"] }
+rqrr = "0.9"
+ocrs = "0.12"
+rten = "0.24"
+rten-tensor = "0.24"
+rten-imageproc = "0.24"
+resvg = "0.45"
+notify = "8.0"
+zbus = "5.5"
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "screencast", "screenshot", "remote_desktop", "global_shortcuts", "background", "notification", "open_uri", "trash", "secret"] }
+ksni = "0.2"
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+x11rb = { version = "0.13", features = ["all-extensions"] }
+wayland-client = "0.31"
+gtk4 = { version = "0.10", features = ["v4_10"] }
+gdk4-wayland = "0.10"
+gdk4-x11 = "0.10"
+cairo-rs = { version = "0.21", features = ["png", "svg"] }
+pango = "0.21"
+pangocairo = "0.21"
+gstreamer = "0.24"
+gstreamer-app = "0.24"
+gstreamer-video = "0.24"
+gstreamer-audio = "0.24"
+gstreamer-pbutils = "0.24"
+libc = "0.2"
+tempfile = "3.15"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

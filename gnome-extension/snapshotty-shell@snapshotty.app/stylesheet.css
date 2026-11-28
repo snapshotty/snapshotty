@@ -1,0 +1,13 @@
+.snapshotty-dim-mask {
+  background-color: rgba(0, 0, 0, 0.42);
+}
+
+.snapshotty-region-frame {
+  border: 1.5px solid rgba(255, 255, 255, 0.78);
+  border-radius: 6px;
+}
+
+.snapshotty-region-frame-edge {
+  background-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.72);
+}

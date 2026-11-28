@@ -1,0 +1,33 @@
+[package]
+name = "snapshotty-media"
+description = "Image encoding/optimization, GIF conversion, offline OCR, QR decoding, sensitive redaction, cutout, and translation for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+gif.workspace = true
+image.workspace = true
+ocrs.workspace = true
+rayon.workspace = true
+regex.workspace = true
+rqrr.workspace = true
+rten.workspace = true
+rten-imageproc.workspace = true
+rten-tensor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+snapshotty-config = { path = "../snapshotty-config" }
+
+[dev-dependencies]
+tempfile.workspace = true

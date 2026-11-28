@@ -1,0 +1,33 @@
+[package]
+name = "snapshotty-automations"
+description = "Visual node-graph workflow automation engine, file/clipboard watchers, recipe codec, and validation for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+image.workspace = true
+libc.workspace = true
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+snapshotty-config = { path = "../snapshotty-config" }
+snapshotty-db = { path = "../snapshotty-db" }
+snapshotty-cloud = { path = "../snapshotty-cloud" }
+snapshotty-media = { path = "../snapshotty-media" }
+snapshotty-annotate = { path = "../snapshotty-annotate" }
+
+[dev-dependencies]
+tempfile.workspace = true

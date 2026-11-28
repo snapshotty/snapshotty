@@ -1,0 +1,17 @@
+[package]
+name = "snapshotty-measure"
+description = "Pixel-accurate UI edge scanner and screen ruler measurement engine for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+image.workspace = true
+serde.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+snapshotty-proto = { path = "../snapshotty-proto" }

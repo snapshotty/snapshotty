@@ -1,0 +1,1301 @@
+//! PipeWire / GStreamer (with FFmpeg fallback) screen recorder, 60 Hz mouse/click telemetry,
+//! audio RMS metering, pause timeline, Studio metadata sidecars, and GIF conversion.
+
+use crate::backend::{
+    DisplayBackend, command_exists, gnome_screencast, portal_runtime, run_stdout,
+};
+use crate::state::{AppAction, AppContext};
+use anyhow::{Context, Result, anyhow, bail};
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use snapshotty_config::{VideoFormat, VideoQuality};
+use snapshotty_core::{
+    CaptureKind, CaptureNamingContext, CaptureOutputNaming, Rect, Size, SnapshottyPaths,
+};
+use snapshotty_db::{
+    CaptureHistoryType, MouseSample, RecordedClick, RecordedClickButton, RecordedClickPhase,
+    RecordingAudioSourceTrack, RecordingAudioSourceTrackRole, RecordingCoordinateSpace,
+    RecordingCursorCapture, RecordingMetadata, RecordingMetadataStore, TempCaptureManager,
+};
+use snapshotty_media::GifConverter;
+use snapshotty_proto::{CliRecordingOutput, CliWindow};
+use std::fs;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingLifecycleState {
+    Idle,
+    Preparing,
+    Recording,
+    Paused,
+    Stopping,
+}
+
+#[derive(Debug, Clone)]
+pub struct StartRecordingRequest {
+    pub rect: Rect,
+    pub display_id: Option<u32>,
+    pub window: Option<CliWindow>,
+    pub matched_candidates: Option<usize>,
+    pub format: VideoFormat,
+    pub quality: VideoQuality,
+    pub fps: u32,
+    pub convert_to_gif: bool,
+    pub show_cursor: bool,
+    pub system_audio: bool,
+    pub microphone: bool,
+    pub record_camera: bool,
+    pub output_override: Option<CliRecordingOutput>,
+    pub is_cli_session: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveRecordingSnapshot {
+    pub id: String,
+    pub state: RecordingLifecycleState,
+    pub format: VideoFormat,
+    pub rect: Rect,
+    pub display_id: Option<u32>,
+    pub window: Option<CliWindow>,
+    pub matched_candidates: Option<usize>,
+    pub elapsed_seconds: u64,
+    pub system_audio_rms: f32,
+    pub mic_audio_rms: f32,
+    pub output_override: Option<CliRecordingOutput>,
+    pub is_cli_session: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletedRecording {
+    pub id: String,
+    pub path: PathBuf,
+    pub format: VideoFormat,
+    pub width: u32,
+    pub height: u32,
+    pub duration_seconds: f64,
+    pub bytes: u64,
+    pub is_gif: bool,
+    pub metadata: Option<RecordingMetadata>,
+}
+
+/// Tracks active media duration excluding paused intervals.
+#[derive(Debug, Clone)]
+pub struct RecordingPauseTimeline {
+    started_at: Instant,
+    paused_at: Option<Instant>,
+    accumulated_paused: Duration,
+}
+
+impl RecordingPauseTimeline {
+    pub fn start_now() -> Self {
+        Self {
+            started_at: Instant::now(),
+            paused_at: None,
+            accumulated_paused: Duration::ZERO,
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused_at.is_some()
+    }
+
+    pub fn pause(&mut self, now: Instant) -> bool {
+        if self.paused_at.is_some() {
+            return false;
+        }
+        self.paused_at = Some(now);
+        true
+    }
+
+    pub fn resume(&mut self, now: Instant) -> bool {
+        let Some(p) = self.paused_at.take() else {
+            return false;
+        };
+        self.accumulated_paused += now.saturating_duration_since(p);
+        true
+    }
+
+    /// Elapsed active media seconds at `now`, or `None` while currently paused.
+    pub fn media_time_secs(&self, now: Instant) -> Option<f64> {
+        if self.paused_at.is_some() {
+            return None;
+        }
+        Some(self.active_duration_at(now).as_secs_f64())
+    }
+
+    pub fn active_duration_at(&self, now: Instant) -> Duration {
+        let total = now.saturating_duration_since(self.started_at);
+        let current_pause = self
+            .paused_at
+            .map(|p| now.saturating_duration_since(p))
+            .unwrap_or(Duration::ZERO);
+        total.saturating_sub(self.accumulated_paused + current_pause)
+    }
+}
+
+enum CaptureBackendHandle {
+    GnomeScreencast {
+        session: gnome_screencast::GnomeScreencastSession,
+    },
+    GStreamer {
+        pipeline: gst::Pipeline,
+        _portal_hold: Option<Arc<PortalStreamHold>>,
+    },
+    FfmpegProcess {
+        child: Child,
+    },
+}
+
+struct PortalStreamHold {
+    node_id: u32,
+    fd: std::os::fd::OwnedFd,
+}
+
+struct TelemetryState {
+    mouse_samples: Vec<MouseSample>,
+    clicks: Vec<RecordedClick>,
+}
+
+struct ActiveSession {
+    id: String,
+    req: StartRecordingRequest,
+    state: RecordingLifecycleState,
+    timeline: RecordingPauseTimeline,
+    staging_dir: PathBuf,
+    raw_video_path: PathBuf,
+    backend: Option<CaptureBackendHandle>,
+    stop_flag: Arc<AtomicBool>,
+    telemetry: Arc<Mutex<TelemetryState>>,
+    sys_rms_bits: Arc<AtomicU32>,
+    mic_rms_bits: Arc<AtomicU32>,
+    worker_handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+pub struct ScreenRecordingManager {
+    ctx: Arc<AppContext>,
+    display: Arc<DisplayBackend>,
+    session: Mutex<Option<ActiveSession>>,
+}
+
+impl ScreenRecordingManager {
+    pub fn new(ctx: Arc<AppContext>, display: Arc<DisplayBackend>) -> Arc<Self> {
+        let _ = gst::init();
+        Arc::new(Self {
+            ctx,
+            display,
+            session: Mutex::new(None),
+        })
+    }
+
+    pub fn status(&self) -> Option<ActiveRecordingSnapshot> {
+        let guard = self.session.lock().ok()?;
+        let s = guard.as_ref()?;
+        let elapsed = s.timeline.active_duration_at(Instant::now()).as_secs();
+        Some(ActiveRecordingSnapshot {
+            id: s.id.clone(),
+            state: s.state,
+            format: s.req.format,
+            rect: s.req.rect,
+            display_id: s.req.display_id,
+            window: s.req.window.clone(),
+            matched_candidates: s.req.matched_candidates,
+            elapsed_seconds: elapsed,
+            system_audio_rms: f32::from_bits(s.sys_rms_bits.load(Ordering::Relaxed)),
+            mic_audio_rms: f32::from_bits(s.mic_rms_bits.load(Ordering::Relaxed)),
+            output_override: s.req.output_override.clone(),
+            is_cli_session: s.req.is_cli_session,
+        })
+    }
+
+    /// Lists non-monitor audio capture devices as `(pulse_source_name, friendly_label)`.
+    pub fn list_audio_inputs() -> Vec<(String, String)> {
+        let mut out = vec![(
+            "default".to_string(),
+            "System Default Microphone".to_string(),
+        )];
+        if let Some(raw) = run_stdout(
+            "pactl",
+            &["list", "short", "sources"],
+            Duration::from_secs(2),
+        ) {
+            out.extend(parse_pactl_sources(&raw, false));
+        }
+        out
+    }
+
+    /// Lists monitor sources suitable for capturing desktop playback audio.
+    pub fn list_monitor_sources() -> Vec<(String, String)> {
+        if let Some(raw) = run_stdout(
+            "pactl",
+            &["list", "short", "sources"],
+            Duration::from_secs(2),
+        ) {
+            return parse_pactl_sources(&raw, true);
+        }
+        Vec::new()
+    }
+
+    /// Lists V4L2 webcam devices from `/sys/class/video4linux/video*`.
+    pub fn list_camera_devices() -> Vec<(String, String)> {
+        let Ok(entries) = fs::read_dir("/sys/class/video4linux") else {
+            return Vec::new();
+        };
+        let mut devices = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("video") {
+                continue;
+            }
+            let dev_path = format!("/dev/{name}");
+            if !Path::new(&dev_path).exists() {
+                continue;
+            }
+            let friendly = fs::read_to_string(entry.path().join("name"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| name.clone());
+            devices.push((dev_path, friendly));
+        }
+        devices.sort_by(|a, b| a.0.cmp(&b.0));
+        devices
+    }
+
+    pub fn start_recording(&self, req: StartRecordingRequest) -> Result<ActiveRecordingSnapshot> {
+        {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| anyhow!("recorder lock poisoned"))?;
+            if guard.is_some() {
+                bail!("A recording is already active");
+            }
+        }
+
+        let rect = req.rect.standardized();
+        if rect.width < 2.0 || rect.height < 2.0 {
+            bail!("Recording area must be at least 2×2 pixels");
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let staging_dir = self.ctx.paths.recording_processing_dir().join(&id);
+        fs::create_dir_all(&staging_dir)
+            .with_context(|| format!("Failed to create staging dir {}", staging_dir.display()))?;
+
+        let ext = match req.format {
+            VideoFormat::Mov => "mov",
+            VideoFormat::Mp4 => "mp4",
+        };
+        let raw_video_path = staging_dir.join(format!("capture.{ext}"));
+
+        let prefs = self.ctx.prefs();
+        let sys_source = Self::resolve_monitor_source();
+        let mic_source = Self::resolve_mic_source(Some(
+            prefs.recording.recording_microphone_device_id.as_str(),
+        ));
+
+        let displays = self.display.list_displays();
+        let desktop_bounds = displays
+            .iter()
+            .map(|d| d.frame)
+            .reduce(Rect::union)
+            .unwrap_or(rect);
+
+        let backend = self.launch_backend(
+            &staging_dir,
+            &raw_video_path,
+            &req,
+            desktop_bounds,
+            sys_source.as_deref(),
+            mic_source.as_deref(),
+        )?;
+
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let telemetry = Arc::new(Mutex::new(TelemetryState {
+            mouse_samples: Vec::with_capacity(512),
+            clicks: Vec::with_capacity(64),
+        }));
+        let sys_rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let mic_rms_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+
+        let timeline = RecordingPauseTimeline::start_now();
+        let mut workers = Vec::new();
+
+        // 1) 60 Hz mouse + timer tracker thread
+        {
+            let ctx = self.ctx.clone();
+            let display = self.display.clone();
+            let stop = stop_flag.clone();
+            let tel = telemetry.clone();
+            let rec_rect = rect;
+            let start_t = timeline.clone();
+            workers.push(std::thread::spawn(move || {
+                let mut tick_count = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    if !ctx.is_recording_paused.load(Ordering::Relaxed)
+                        && let Some((px, py, mods)) = display.get_pointer()
+                    {
+                        let gx = f64::from(px);
+                        let gy = f64::from(py);
+                        let nx = ((gx - rec_rect.x) / rec_rect.width).clamp(0.0, 1.0);
+                        let ny = ((gy - rec_rect.y) / rec_rect.height).clamp(0.0, 1.0);
+                        let inside = gx >= rec_rect.x
+                            && gx <= rec_rect.max_x()
+                            && gy >= rec_rect.y
+                            && gy <= rec_rect.max_y();
+                        let t = start_t.active_duration_at(Instant::now()).as_secs_f64();
+                        if let Ok(mut guard) = tel.lock() {
+                            guard.mouse_samples.push(MouseSample {
+                                time: t,
+                                normalized_x: nx,
+                                normalized_y: ny,
+                                is_inside_capture: inside,
+                            });
+                            // Record coarse button transitions if GNOME Shell signal isn't present.
+                            if (mods & 256) != 0
+                                && guard
+                                    .clicks
+                                    .last()
+                                    .is_none_or(|c| c.phase == RecordedClickPhase::Up)
+                            {
+                                guard.clicks.push(RecordedClick {
+                                    time: t,
+                                    button: RecordedClickButton::Left,
+                                    phase: RecordedClickPhase::Down,
+                                    normalized_x: nx,
+                                    normalized_y: ny,
+                                });
+                            } else if (mods & 256) == 0
+                                && guard
+                                    .clicks
+                                    .last()
+                                    .is_some_and(|c| c.phase == RecordedClickPhase::Down)
+                            {
+                                guard.clicks.push(RecordedClick {
+                                    time: t,
+                                    button: RecordedClickButton::Left,
+                                    phase: RecordedClickPhase::Up,
+                                    normalized_x: nx,
+                                    normalized_y: ny,
+                                });
+                            }
+                        }
+                    }
+                    tick_count += 1;
+                    if tick_count.is_multiple_of(15) {
+                        let secs = start_t.active_duration_at(Instant::now()).as_secs();
+                        if let Ok(mut g) = ctx.recording_elapsed_secs.lock() {
+                            *g = secs;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+            }));
+        }
+
+        // 2) Live audio RMS meter thread using `parec` when active
+        if (req.microphone || req.system_audio) && command_exists("parec") {
+            let stop = stop_flag.clone();
+            let mic_bits = mic_rms_bits.clone();
+            let sys_bits = sys_rms_bits.clone();
+            let mic_dev = req.microphone.then(|| mic_source.clone()).flatten();
+            let sys_dev = req.system_audio.then(|| sys_source.clone()).flatten();
+            workers.push(std::thread::spawn(move || {
+                if let Some(dev) = mic_dev {
+                    spawn_parec_meter(&dev, &stop, &mic_bits);
+                } else if let Some(dev) = sys_dev {
+                    spawn_parec_meter(&dev, &stop, &sys_bits);
+                }
+            }));
+        }
+
+        self.ctx.is_recording.store(true, Ordering::SeqCst);
+        self.ctx.is_recording_paused.store(false, Ordering::SeqCst);
+        if let Ok(mut g) = self.ctx.recording_elapsed_secs.lock() {
+            *g = 0;
+        }
+        if !req.is_cli_session {
+            self.display
+                .show_recording_mask(rect, prefs.recording.recording_dim_non_selected_area);
+        }
+
+        let snap = ActiveRecordingSnapshot {
+            id: id.clone(),
+            state: RecordingLifecycleState::Recording,
+            format: req.format,
+            rect,
+            display_id: req.display_id,
+            window: req.window.clone(),
+            matched_candidates: req.matched_candidates,
+            elapsed_seconds: 0,
+            system_audio_rms: 0.0,
+            mic_audio_rms: 0.0,
+            output_override: req.output_override.clone(),
+            is_cli_session: req.is_cli_session,
+        };
+
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| anyhow!("recorder lock poisoned"))?;
+        *guard = Some(ActiveSession {
+            id,
+            req,
+            state: RecordingLifecycleState::Recording,
+            timeline,
+            staging_dir,
+            raw_video_path,
+            backend: Some(backend),
+            stop_flag,
+            telemetry,
+            sys_rms_bits,
+            mic_rms_bits,
+            worker_handles: workers,
+        });
+
+        Ok(snap)
+    }
+
+    pub fn pause(&self) -> Result<()> {
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| anyhow!("recorder lock poisoned"))?;
+        let s = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("No active recording"))?;
+        if s.state == RecordingLifecycleState::Paused {
+            return Ok(());
+        }
+        match &mut s.backend {
+            Some(CaptureBackendHandle::GnomeScreencast { session }) => {
+                session.pause()?;
+            }
+            Some(CaptureBackendHandle::GStreamer { pipeline, .. }) => {
+                let _ = pipeline.set_state(gst::State::Paused);
+            }
+            Some(CaptureBackendHandle::FfmpegProcess { child }) => unsafe {
+                libc::kill(child.id() as libc::pid_t, libc::SIGSTOP);
+            },
+            None => {}
+        }
+        s.timeline.pause(Instant::now());
+        s.state = RecordingLifecycleState::Paused;
+        self.ctx.is_recording_paused.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn resume(&self) -> Result<()> {
+        let mut guard = self
+            .session
+            .lock()
+            .map_err(|_| anyhow!("recorder lock poisoned"))?;
+        let s = guard
+            .as_mut()
+            .ok_or_else(|| anyhow!("No active recording"))?;
+        if s.state == RecordingLifecycleState::Recording {
+            return Ok(());
+        }
+        match &mut s.backend {
+            Some(CaptureBackendHandle::GnomeScreencast { session }) => {
+                session.resume()?;
+            }
+            Some(CaptureBackendHandle::GStreamer { pipeline, .. }) => {
+                let _ = pipeline.set_state(gst::State::Playing);
+            }
+            Some(CaptureBackendHandle::FfmpegProcess { child }) => unsafe {
+                libc::kill(child.id() as libc::pid_t, libc::SIGCONT);
+            },
+            None => {}
+        }
+        s.timeline.resume(Instant::now());
+        s.state = RecordingLifecycleState::Recording;
+        self.ctx.is_recording_paused.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn toggle_pause(&self) -> Result<RecordingLifecycleState> {
+        let paused = self.ctx.is_recording_paused.load(Ordering::SeqCst);
+        if paused {
+            self.resume()?;
+            Ok(RecordingLifecycleState::Recording)
+        } else {
+            self.pause()?;
+            Ok(RecordingLifecycleState::Paused)
+        }
+    }
+
+    pub fn stop(&self, expected_id: Option<&str>) -> Result<CompletedRecording> {
+        let mut active = {
+            let mut guard = self
+                .session
+                .lock()
+                .map_err(|_| anyhow!("recorder lock poisoned"))?;
+            let Some(cur) = guard.as_ref() else {
+                bail!("No active recording");
+            };
+            if let Some(exp) = expected_id
+                && cur.id != exp
+            {
+                bail!(
+                    "Recording ID {exp} does not match active recording {}",
+                    cur.id
+                );
+            }
+            let mut taken = guard.take().expect("checked");
+            taken.state = RecordingLifecycleState::Stopping;
+            taken
+        };
+
+        if self.ctx.is_recording_paused.load(Ordering::SeqCst) {
+            if let Some(CaptureBackendHandle::FfmpegProcess { child }) = &active.backend {
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGCONT);
+                }
+            }
+            active.timeline.resume(Instant::now());
+        }
+
+        active.stop_flag.store(true, Ordering::SeqCst);
+        let backend_res = self.finish_backend(active.backend.take(), false);
+        for handle in active.worker_handles.drain(..) {
+            let _ = handle.join();
+        }
+        backend_res?;
+
+        self.display.hide_recording_mask();
+        self.ctx.is_recording.store(false, Ordering::SeqCst);
+        self.ctx.is_recording_paused.store(false, Ordering::SeqCst);
+
+        let duration_seconds = active
+            .timeline
+            .active_duration_at(Instant::now())
+            .as_secs_f64()
+            .max(0.1);
+        let prefs = self.ctx.prefs();
+
+        // Finalize file location.
+        let (final_dir, save_to_export) = if let Some(override_out) = &active.req.output_override {
+            let target = PathBuf::from(&override_out.path);
+            let dir = target
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.ctx.paths.captures_dir());
+            (dir, false)
+        } else if !active.req.is_cli_session && prefs.capture.after_capture.recording.save {
+            let configured = prefs.general.export_location.trim();
+            let dir = if configured.is_empty() {
+                self.ctx.paths.default_recording_export_dir()
+            } else {
+                PathBuf::from(configured)
+            };
+            (dir, true)
+        } else {
+            (self.ctx.paths.captures_dir(), false)
+        };
+        let _ = save_to_export;
+        SnapshottyPaths::ensure_dir(&final_dir)?;
+
+        let ext = if active.req.convert_to_gif {
+            "gif"
+        } else {
+            match active.req.format {
+                VideoFormat::Mov => "mov",
+                VideoFormat::Mp4 => "mp4",
+            }
+        };
+
+        let mut dest_path = if let Some(override_out) = &active.req.output_override {
+            let p = PathBuf::from(&override_out.path);
+            if p.exists() && !override_out.force {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Recording");
+                CaptureOutputNaming::make_unique_file_path(&final_dir, Path::new(stem), ext)
+            } else {
+                p
+            }
+        } else {
+            let naming = CaptureNamingContext {
+                kind: Some(if active.req.convert_to_gif {
+                    CaptureKind::Gif
+                } else {
+                    CaptureKind::Recording
+                }),
+                app_name: active.req.window.as_ref().map(|w| w.app.name.clone()),
+                window_title: active.req.window.as_ref().and_then(|w| w.title.clone()),
+                timestamp: None,
+            };
+            let stem = CaptureOutputNaming::render_relative_stem(
+                &prefs.capture.recording_template,
+                &naming,
+            );
+            CaptureOutputNaming::make_unique_file_path(&final_dir, &stem, ext)
+        };
+
+        if let Some(parent) = dest_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+
+        if active.req.convert_to_gif && active.raw_video_path.exists() {
+            if let Err(err) = GifConverter::convert_video_to_gif(
+                &active.raw_video_path,
+                &dest_path,
+                Some(15),
+                Some(960),
+                None,
+            ) {
+                tracing::warn!("GIF conversion failed ({err}); keeping raw video");
+                dest_path = dest_path.with_extension(match active.req.format {
+                    VideoFormat::Mov => "mov",
+                    VideoFormat::Mp4 => "mp4",
+                });
+                move_or_copy(&active.raw_video_path, &dest_path)?;
+            }
+        } else {
+            if !active.raw_video_path.exists() {
+                bail!("Recording output was not created by the capture pipeline");
+            }
+            move_or_copy(&active.raw_video_path, &dest_path)?;
+        }
+
+        // Clean up staging folder now that the file has landed safely.
+        let _ = TempCaptureManager::delete_recording_processing_directory(
+            &active.staging_dir,
+            &self.ctx.paths,
+        );
+
+        let probed = snapshotty_video::MediaProbeInfo::probe(&dest_path).ok();
+        let width = probed
+            .as_ref()
+            .map(|p| p.natural_size.width.round() as u32)
+            .unwrap_or_else(|| active.req.rect.width.round().max(2.0) as u32);
+        let height = probed
+            .as_ref()
+            .map(|p| p.natural_size.height.round() as u32)
+            .unwrap_or_else(|| active.req.rect.height.round().max(2.0) as u32);
+        let final_dur = probed
+            .as_ref()
+            .map(|p| p.duration_seconds)
+            .filter(|d| *d > 0.05)
+            .unwrap_or(duration_seconds);
+        let bytes = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+
+        // Persist Studio RecordingMetadata sidecar when not GIF.
+        let is_gif = dest_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+
+        let metadata = if !is_gif {
+            let tel = active.telemetry.lock().ok();
+            let samples = tel
+                .as_ref()
+                .map(|t| t.mouse_samples.clone())
+                .unwrap_or_default();
+            let clicks = tel.as_ref().map(|t| t.clicks.clone()).unwrap_or_default();
+            let mut meta =
+                RecordingMetadata::new(Size::new(f64::from(width), f64::from(height)), 60, samples);
+            meta.coordinate_space = RecordingCoordinateSpace::TopLeftNormalized;
+            meta.is_cursor_baked = active.req.show_cursor;
+            if !clicks.is_empty() {
+                meta.cursor_capture = Some(RecordingCursorCapture {
+                    clicks,
+                    ..Default::default()
+                });
+            }
+            let roles = RecordingAudioSourceTrackRole::roles(
+                active.req.system_audio,
+                active.req.microphone,
+            );
+            for (idx, role) in roles.iter().enumerate() {
+                meta.audio_source_tracks.push(RecordingAudioSourceTrack {
+                    track_id: idx as i32,
+                    role: *role,
+                });
+            }
+            meta.audio_source_track_roles = roles;
+            let _ = RecordingMetadataStore::save(&meta, &dest_path, &self.ctx.paths);
+            Some(meta)
+        } else {
+            None
+        };
+
+        if !active.req.is_cli_session {
+            let hist_type = if is_gif {
+                CaptureHistoryType::Gif
+            } else {
+                CaptureHistoryType::Video
+            };
+            if let Ok(rec) = self.ctx.history_store.add_capture(
+                &dest_path,
+                hist_type,
+                Some(width),
+                Some(height),
+                Some(final_dur),
+            ) && let Some(frame_img) = extract_first_video_frame(&dest_path)
+            {
+                let _ = self.ctx.thumbnails.generate_from_image(
+                    rec.id,
+                    &image::DynamicImage::ImageRgba8(frame_img),
+                    Some(&self.ctx.history_store),
+                );
+            }
+            self.ctx.play_sound("complete");
+            self.ctx.dispatch(AppAction::PostCaptureCompleted {
+                path: dest_path.clone(),
+                is_video: !is_gif,
+                is_gif,
+                pin_to_screen: false,
+                skip_quick_access: !prefs.capture.after_capture.recording.quick_access
+                    || prefs.capture.after_capture.recording.open_annotate,
+            });
+            if prefs.capture.after_capture.recording.open_annotate && !is_gif {
+                self.ctx.dispatch(AppAction::OpenVideoEditor {
+                    path: Some(dest_path.clone()),
+                    quick_access_id: None,
+                });
+            }
+        }
+
+        Ok(CompletedRecording {
+            id: active.id,
+            path: dest_path,
+            format: active.req.format,
+            width,
+            height,
+            duration_seconds: final_dur,
+            bytes,
+            is_gif,
+            metadata,
+        })
+    }
+
+    pub fn cancel_and_delete(&self) -> Result<()> {
+        let mut active = {
+            let mut guard = self
+                .session
+                .lock()
+                .map_err(|_| anyhow!("recorder lock poisoned"))?;
+            guard.take()
+        };
+        if let Some(ref mut a) = active {
+            if self.ctx.is_recording_paused.load(Ordering::SeqCst)
+                && let Some(CaptureBackendHandle::FfmpegProcess { child }) = &a.backend
+            {
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGCONT);
+                }
+            }
+            a.stop_flag.store(true, Ordering::SeqCst);
+            let _ = self.finish_backend(a.backend.take(), true);
+            for handle in a.worker_handles.drain(..) {
+                let _ = handle.join();
+            }
+            let _ = TempCaptureManager::delete_recording_processing_directory(
+                &a.staging_dir,
+                &self.ctx.paths,
+            );
+        }
+        self.display.hide_recording_mask();
+        self.ctx.is_recording.store(false, Ordering::SeqCst);
+        self.ctx.is_recording_paused.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn restart(&self) -> Result<ActiveRecordingSnapshot> {
+        let req = {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| anyhow!("recorder lock poisoned"))?;
+            guard
+                .as_ref()
+                .map(|s| s.req.clone())
+                .ok_or_else(|| anyhow!("No active recording to restart"))?
+        };
+        self.cancel_and_delete()?;
+        self.start_recording(req)
+    }
+
+    fn finish_backend(&self, backend: Option<CaptureBackendHandle>, discard: bool) -> Result<()> {
+        match backend {
+            Some(CaptureBackendHandle::GnomeScreencast { session }) => {
+                session.finish(discard)?;
+            }
+            Some(CaptureBackendHandle::GStreamer {
+                pipeline,
+                _portal_hold,
+            }) => {
+                let _ = pipeline.send_event(gst::event::Eos::new());
+                if let Some(bus) = pipeline.bus() {
+                    let _ = bus.timed_pop_filtered(
+                        gst::ClockTime::from_seconds(4),
+                        &[gst::MessageType::Eos, gst::MessageType::Error],
+                    );
+                }
+                let _ = pipeline.set_state(gst::State::Null);
+            }
+            Some(CaptureBackendHandle::FfmpegProcess { mut child }) => {
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+                }
+                let start = Instant::now();
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) if start.elapsed() < Duration::from_secs(5) => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        _ => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break;
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn launch_backend(
+        &self,
+        staging_dir: &Path,
+        out_path: &Path,
+        req: &StartRecordingRequest,
+        desktop_bounds: Rect,
+        sys_source: Option<&str>,
+        mic_source: Option<&str>,
+    ) -> Result<CaptureBackendHandle> {
+        // On GNOME Wayland sub-region requests, prefer native org.gnome.Shell.Screencast.ScreencastArea
+        // so area recording works without SelectArea portal prompts or cropped full-monitor hacks.
+        if gnome_screencast::should_use_for_area_request(req, desktop_bounds) {
+            let sys_opt = req
+                .system_audio
+                .then(|| sys_source.map(str::to_string))
+                .flatten();
+            let mic_opt = req
+                .microphone
+                .then(|| mic_source.map(str::to_string))
+                .flatten();
+            match gnome_screencast::GnomeScreencastSession::start(
+                self.ctx.clone(),
+                staging_dir.to_path_buf(),
+                out_path.to_path_buf(),
+                req.rect,
+                req.show_cursor,
+                req.fps,
+                sys_opt,
+                mic_opt,
+            ) {
+                Ok(session) => return Ok(CaptureBackendHandle::GnomeScreencast { session }),
+                Err(err) => {
+                    tracing::warn!("GNOME Shell ScreencastArea fallback to portal/ffmpeg: {err}");
+                }
+            }
+        }
+
+        // Prefer PipeWire portal + GStreamer when running on Wayland or when ScreenCast portal works.
+        if let Ok(hold) = self.acquire_portal_stream(req.show_cursor)
+            && let Ok(pipeline) = build_gstreamer_pipeline(
+                out_path,
+                req,
+                desktop_bounds,
+                &hold,
+                sys_source,
+                mic_source,
+            )
+        {
+            return Ok(CaptureBackendHandle::GStreamer {
+                pipeline,
+                _portal_hold: Some(Arc::new(hold)),
+            });
+        }
+
+        // Fallback to FFmpeg (x11grab / PulseAudio) which works cleanly on XWayland/X11.
+        let child = spawn_ffmpeg_recorder(out_path, req, desktop_bounds, sys_source, mic_source)?;
+        Ok(CaptureBackendHandle::FfmpegProcess { child })
+    }
+
+    fn acquire_portal_stream(&self, show_cursor: bool) -> Result<PortalStreamHold> {
+        use ashpd::desktop::PersistMode;
+        use ashpd::desktop::screencast::{
+            CursorMode, Screencast, SelectSourcesOptions, SourceType,
+        };
+
+        let ctx = self.ctx.clone();
+        portal_runtime().block_on(async move {
+            let sc = Screencast::new().await.map_err(|e| anyhow!("{e}"))?;
+            let session = sc
+                .create_session(Default::default())
+                .await
+                .map_err(|e| anyhow!("{e}"))?;
+            let restore = ctx
+                .screencast_restore_token
+                .read()
+                .ok()
+                .and_then(|g| g.clone());
+            let cursor_mode = if show_cursor {
+                CursorMode::Embedded
+            } else {
+                CursorMode::Hidden
+            };
+            sc.select_sources(
+                &session,
+                SelectSourcesOptions::default()
+                    .set_sources(SourceType::Monitor | SourceType::Window)
+                    .set_multiple(false)
+                    .set_cursor_mode(cursor_mode)
+                    .set_persist_mode(PersistMode::ExplicitlyRevoked)
+                    .set_restore_token(restore.as_deref()),
+            )
+            .await
+            .map_err(|e| anyhow!("{e}"))?
+            .response()
+            .map_err(|e| anyhow!("{e}"))?;
+
+            let resp = sc
+                .start(&session, None, Default::default())
+                .await
+                .map_err(|e| anyhow!("{e}"))?
+                .response()
+                .map_err(|e| anyhow!("{e}"))?;
+
+            if let Some(tok) = resp.restore_token()
+                && let Ok(mut slot) = ctx.screencast_restore_token.write()
+            {
+                *slot = Some(tok.to_string());
+                drop(slot);
+                ctx.save_portal_tokens();
+            }
+
+            let stream = resp
+                .streams()
+                .first()
+                .ok_or_else(|| anyhow!("No ScreenCast stream returned"))?;
+            let node_id = stream.pipe_wire_node_id();
+            let fd = sc
+                .open_pipe_wire_remote(&session, Default::default())
+                .await
+                .map_err(|e| anyhow!("{e}"))?;
+            Ok(PortalStreamHold { node_id, fd })
+        })
+    }
+
+    fn resolve_monitor_source() -> Option<String> {
+        let default_sink = run_stdout("pactl", &["get-default-sink"], Duration::from_secs(2))
+            .filter(|s| !s.is_empty());
+        if let Some(sink) = default_sink {
+            return Some(format!("{sink}.monitor"));
+        }
+        Self::list_monitor_sources()
+            .into_iter()
+            .next()
+            .map(|(id, _)| id)
+    }
+
+    fn resolve_mic_source(preferred: Option<&str>) -> Option<String> {
+        if let Some(pref) = preferred.filter(|s| !s.is_empty() && *s != "default") {
+            return Some(pref.to_string());
+        }
+        run_stdout("pactl", &["get-default-source"], Duration::from_secs(2))
+            .filter(|s| !s.is_empty())
+    }
+}
+
+fn build_gstreamer_pipeline(
+    out_path: &Path,
+    req: &StartRecordingRequest,
+    desktop_bounds: Rect,
+    hold: &PortalStreamHold,
+    sys_source: Option<&str>,
+    mic_source: Option<&str>,
+) -> Result<gst::Pipeline> {
+    let fps = req.fps.clamp(15, 120);
+    let bitrate_kbps: u32 = match req.quality {
+        VideoQuality::High => 12_000,
+        VideoQuality::Medium => 6_000,
+        VideoQuality::Low => 2_500,
+    };
+
+    let enc = if gst::ElementFactory::find("vah264enc").is_some() {
+        format!("vah264enc bitrate={bitrate_kbps}")
+    } else {
+        format!(
+            "x264enc tune=zerolatency speed-preset=veryfast bitrate={bitrate_kbps} key-int-max={}",
+            fps * 2
+        )
+    };
+    let mux = match req.format {
+        VideoFormat::Mov => "qtmux",
+        VideoFormat::Mp4 => "mp4mux faststart=true",
+    };
+
+    let left = (req.rect.x - desktop_bounds.x).round().max(0.0) as i32;
+    let top = (req.rect.y - desktop_bounds.y).round().max(0.0) as i32;
+    let target_w = ((req.rect.width.round() as i32).max(2)) & !1;
+    let target_h = ((req.rect.height.round() as i32).max(2)) & !1;
+    let right = ((desktop_bounds.width.round() as i32) - left - target_w).max(0);
+    let bottom = ((desktop_bounds.height.round() as i32) - top - target_h).max(0);
+
+    let crop = if left > 0 || top > 0 || right > 0 || bottom > 0 {
+        format!("! videocrop left={left} top={top} right={right} bottom={bottom}")
+    } else {
+        String::new()
+    };
+
+    let mut desc = format!(
+        "pipewiresrc fd={} path={} do-timestamp=true ! videoconvert {crop} ! videorate ! video/x-raw,framerate={fps}/1,format=NV12 ! {enc} ! h264parse ! queue ! mux. \
+         {mux} name=mux ! filesink location=\"{}\"",
+        hold.fd.as_raw_fd(),
+        hold.node_id,
+        out_path.display()
+    );
+
+    if req.system_audio
+        && let Some(src) = sys_source
+    {
+        desc.push_str(&format!(
+            " pulsesrc device=\"{src}\" ! audioconvert ! audioresample ! voaacenc bitrate=192000 ! aacparse ! queue ! mux."
+        ));
+    }
+    if req.microphone
+        && let Some(src) = mic_source
+    {
+        desc.push_str(&format!(
+            " pulsesrc device=\"{src}\" ! audioconvert ! audioresample ! voaacenc bitrate=128000 ! aacparse ! queue ! mux."
+        ));
+    }
+
+    let element = gst::parse::launch(&desc).map_err(|e| anyhow!("gst parse: {e}"))?;
+    let pipeline = element
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| anyhow!("Parsed element is not a pipeline"))?;
+    pipeline
+        .set_state(gst::State::Playing)
+        .map_err(|e| anyhow!("Failed to start GStreamer pipeline: {e}"))?;
+    Ok(pipeline)
+}
+
+fn spawn_ffmpeg_recorder(
+    out_path: &Path,
+    req: &StartRecordingRequest,
+    desktop_bounds: Rect,
+    sys_source: Option<&str>,
+    mic_source: Option<&str>,
+) -> Result<Child> {
+    let fps = req.fps.clamp(15, 120);
+    let crf = match req.quality {
+        VideoQuality::High => "18",
+        VideoQuality::Medium => "23",
+        VideoQuality::Low => "28",
+    };
+    let display_env = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let gx = req.rect.x.round() as i32;
+    let gy = req.rect.y.round() as i32;
+    let mut w = ((req.rect.width.round() as i32).max(2)) & !1;
+    let mut h = ((req.rect.height.round() as i32).max(2)) & !1;
+    let max_w = desktop_bounds.width.round().max(2.0) as i32;
+    let max_h = desktop_bounds.height.round().max(2.0) as i32;
+    if gx + w > desktop_bounds.x as i32 + max_w {
+        w = ((desktop_bounds.x as i32 + max_w - gx).max(2)) & !1;
+    }
+    if gy + h > desktop_bounds.y as i32 + max_h {
+        h = ((desktop_bounds.y as i32 + max_h - gy).max(2)) & !1;
+    }
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-thread_queue_size",
+        "512",
+        "-f",
+        "x11grab",
+        "-draw_mouse",
+        if req.show_cursor { "1" } else { "0" },
+        "-framerate",
+        &fps.to_string(),
+        "-video_size",
+        &format!("{w}x{h}"),
+        "-i",
+        &format!("{display_env}+{gx},{gy}"),
+    ]);
+
+    let mut audio_inputs = 0usize;
+    if req.system_audio
+        && let Some(src) = sys_source
+    {
+        cmd.args(["-thread_queue_size", "512", "-f", "pulse", "-i", src]);
+        audio_inputs += 1;
+    }
+    if req.microphone
+        && let Some(src) = mic_source
+    {
+        cmd.args(["-thread_queue_size", "512", "-f", "pulse", "-i", src]);
+        audio_inputs += 1;
+    }
+
+    cmd.args(["-map", "0:v"]);
+    for i in 1..=audio_inputs {
+        cmd.args(["-map", &format!("{i}:a")]);
+    }
+    cmd.args([
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf, "-pix_fmt", "yuv420p",
+    ]);
+    if audio_inputs > 0 {
+        cmd.args(["-c:a", "aac", "-b:a", "160k"]);
+    }
+    if req.format == VideoFormat::Mp4 {
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    cmd.arg(out_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let child = cmd
+        .spawn()
+        .context("Failed to spawn ffmpeg screen recorder")?;
+    Ok(child)
+}
+
+fn spawn_parec_meter(device: &str, stop: &AtomicBool, rms_bits: &AtomicU32) {
+    let Ok(mut child) = Command::new("parec")
+        .args([
+            "-d",
+            device,
+            "--rate=16000",
+            "--channels=1",
+            "--format=s16le",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        return;
+    };
+    let mut buf = [0u8; 1024];
+    while !stop.load(Ordering::Relaxed) {
+        match out.read(&mut buf) {
+            Ok(n) if n >= 2 => {
+                let mut sum_sq = 0.0f64;
+                let samples = n / 2;
+                for pair in buf[..samples * 2].as_chunks::<2>().0 {
+                    let s = i16::from_le_bytes([pair[0], pair[1]]) as f64 / 32768.0;
+                    sum_sq += s * s;
+                }
+                let rms = ((sum_sq / samples as f64).sqrt() as f32).clamp(0.0, 1.0);
+                rms_bits.store(rms.to_bits(), Ordering::Relaxed);
+            }
+            _ => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn parse_pactl_sources(raw: &str, monitors_only: bool) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 2 {
+            continue;
+        }
+        let name = cols[1].trim();
+        let is_monitor = name.ends_with(".monitor");
+        if is_monitor != monitors_only {
+            continue;
+        }
+        let label = name
+            .trim_start_matches("alsa_input.")
+            .trim_start_matches("alsa_output.")
+            .trim_end_matches(".monitor")
+            .replace(['_', '.'], " ");
+        out.push((name.to_string(), label));
+    }
+    out
+}
+
+fn move_or_copy(src: &Path, dst: &Path) -> Result<()> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    fs::copy(src, dst)?;
+    let _ = fs::remove_file(src);
+    Ok(())
+}
+
+fn extract_first_video_frame(video_path: &Path) -> Option<image::RgbaImage> {
+    let tmp = std::env::temp_dir().join(format!("snapshotty-thumb-{}.png", Uuid::new_v4()));
+    let status = Command::new("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(video_path)
+        .args(["-frames:v", "1", "-f", "image2"])
+        .arg(&tmp)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    let img = if status.success() && tmp.exists() {
+        image::open(&tmp).ok().map(|i| i.to_rgba8())
+    } else {
+        None
+    };
+    let _ = fs::remove_file(&tmp);
+    img
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_timeline_subtracts_paused_intervals() {
+        let t0 = Instant::now();
+        let mut tl = RecordingPauseTimeline {
+            started_at: t0,
+            paused_at: None,
+            accumulated_paused: Duration::ZERO,
+        };
+        assert!(!tl.is_paused());
+        assert!(tl.pause(t0 + Duration::from_secs(2)));
+        assert!(tl.is_paused());
+        assert!(tl.media_time_secs(t0 + Duration::from_secs(5)).is_none());
+        assert!(tl.resume(t0 + Duration::from_secs(7)));
+        let active = tl.media_time_secs(t0 + Duration::from_secs(10)).unwrap();
+        assert!(
+            (active - 5.0).abs() < 0.001,
+            "expected 5s active, got {active}"
+        );
+    }
+
+    #[test]
+    fn parses_pactl_sources_separating_mics_and_monitors() {
+        let sample = "42\talsa_output.pci-0000.analog-stereo.monitor\tPipeWire\ts32le\tRUNNING\n\
+                      43\talsa_input.usb-Blue_Yeti.mono-fallback\tPipeWire\ts16le\tSUSPENDED\n";
+        let mics = parse_pactl_sources(sample, false);
+        assert_eq!(mics.len(), 1);
+        assert!(mics[0].0.contains("usb-Blue_Yeti"));
+
+        let mons = parse_pactl_sources(sample, true);
+        assert_eq!(mons.len(), 1);
+        assert!(mons[0].0.ends_with(".monitor"));
+    }
+}

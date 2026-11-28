@@ -1,0 +1,55 @@
+[Desktop Entry]
+Type=Application
+Name=Snapshotty
+GenericName=Screenshot & Screen Recording Suite
+Comment=Native screenshots, screen recording, annotation, video editing, and automations
+Exec=snapshotty-app %U
+TryExec=snapshotty-app
+Icon=snapshotty
+Terminal=false
+Categories=Graphics;2DGraphics;Photography;
+Keywords=screenshot;screen;record;annotate;ocr;capture;ruler;gif;video;
+StartupNotify=true
+StartupWMClass=app.snapshotty.Snapshotty
+MimeType=x-scheme-handler/snapshotty;image/png;image/jpeg;image/webp;image/gif;video/mp4;video/quicktime;application/x-snapshotty-automation;
+Actions=CaptureArea;CaptureFullscreen;CaptureWindow;ScrollingCapture;CaptureOCR;RecordScreen;OpenAnnotate;OpenVideoEditor;OpenHistory;Preferences;
+
+[Desktop Action CaptureArea]
+Name=Capture Area
+Exec=snapshotty trigger capture-area
+
+[Desktop Action CaptureFullscreen]
+Name=Capture Fullscreen
+Exec=snapshotty trigger capture-fullscreen
+
+[Desktop Action CaptureWindow]
+Name=Capture Window
+Exec=snapshotty trigger capture-window
+
+[Desktop Action ScrollingCapture]
+Name=Scrolling Capture
+Exec=snapshotty trigger capture-scrolling
+
+[Desktop Action CaptureOCR]
+Name=Capture Text (OCR)
+Exec=snapshotty trigger capture-ocr
+
+[Desktop Action RecordScreen]
+Name=Record Screen
+Exec=snapshotty trigger record-screen
+
+[Desktop Action OpenAnnotate]
+Name=Open Annotate
+Exec=snapshotty open snapshotty://open/annotate
+
+[Desktop Action OpenVideoEditor]
+Name=Open Video Editor
+Exec=snapshotty open snapshotty://open/video-editor
+
+[Desktop Action OpenHistory]
+Name=Capture History
+Exec=snapshotty open snapshotty://open/history
+
+[Desktop Action Preferences]
+Name=Preferences
+Exec=snapshotty open snapshotty://settings

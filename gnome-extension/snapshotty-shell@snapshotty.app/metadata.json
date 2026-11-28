@@ -1,0 +1,8 @@
+{
+  "name": "Snapshotty Shell Integration",
+  "description": "Companion GNOME Shell integration for Snapshotty: enumerates and captures individual windows, manages non-activating overlay stacking and outside-region recording dim masks, and streams pointer/click/keystroke telemetry during active captures.",
+  "uuid": "snapshotty-shell@snapshotty.app",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "url": "https://github.com/snapshotty/snapshotty",
+  "version": 1
+}

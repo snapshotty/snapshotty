@@ -1,0 +1,29 @@
+[package]
+name = "snapshotty-config"
+description = "Preferences, keyboard shortcuts, TOML sync, and encrypted secret storage for Snapshotty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+uuid.workspace = true
+zbus.workspace = true
+snapshotty-core = { path = "../snapshotty-core" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,31 @@
+# Rust build artifacts
+/target
+
+# Packaging & installer outputs
+*.deb
+*.rpm
+*.AppImage
+*.flatpak
+.flatpak-builder/
+build-dir/
+dist/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Logs, environment files & temporary artifacts
+*.log
+.env
+.env.*
+!.env.example
+
+# Editor & OS files
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
