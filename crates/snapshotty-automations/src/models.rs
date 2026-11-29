@@ -3973,8 +3973,8 @@ impl Automation {
         if index >= self.steps.len() {
             return;
         }
-        for cond_idx in 0..index {
-            if let Some(AutomationStepAction::Condition(cfg)) = self.steps[cond_idx].action_mut()
+        for (cond_idx, step) in self.steps.iter_mut().enumerate().take(index) {
+            if let Some(AutomationStepAction::Condition(cfg)) = step.action_mut()
                 && let AutomationConditionOtherwise::Skip(count) = cfg.otherwise
                 && index <= cond_idx + count
                 && count > 1
@@ -3988,8 +3988,8 @@ impl Automation {
     /// Inserts a step and expands any enclosing `Condition` `skip(n)` range.
     pub fn insert_step(&mut self, step: AutomationStep, index: usize) {
         let idx = index.min(self.steps.len());
-        for cond_idx in 0..idx {
-            if let Some(AutomationStepAction::Condition(cfg)) = self.steps[cond_idx].action_mut()
+        for (cond_idx, existing) in self.steps.iter_mut().enumerate().take(idx) {
+            if let Some(AutomationStepAction::Condition(cfg)) = existing.action_mut()
                 && let AutomationConditionOtherwise::Skip(count) = cfg.otherwise
                 && idx <= cond_idx + count
             {

@@ -734,8 +734,7 @@ fn window_from_json(v: &Json) -> Option<CliWindow> {
 fn point_in_polygon(poly: &[(f64, f64)], x: f64, y: f64) -> bool {
     let mut inside = false;
     let mut j = poly.len() - 1;
-    for i in 0..poly.len() {
-        let (xi, yi) = poly[i];
+    for (i, &(xi, yi)) in poly.iter().enumerate() {
         let (xj, yj) = poly[j];
         if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
             inside = !inside;
