@@ -74,7 +74,7 @@ gtk4 = { version = "0.10", features = ["v4_10"] }
 gdk4-wayland = "0.10"
 gdk4-x11 = "0.10"
 cairo-rs = { version = "0.21", features = ["png", "svg"] }
-pango = "0.21"
+pango = "0.22"
 pangocairo = "0.21"
 gstreamer = "0.24"
 gstreamer-app = "0.24"
