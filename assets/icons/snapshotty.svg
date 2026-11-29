@@ -1,36 +1,58 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3A3C48"/>
-      <stop offset="0.45" stop-color="#1B1C2B"/>
-      <stop offset="1" stop-color="#14123A"/>
-    </linearGradient>
+    <radialGradient id="bg" cx="50%" cy="46%" r="65%">
+      <stop offset="0%" stop-color="#11242B"/>
+      <stop offset="55%" stop-color="#0B1319"/>
+      <stop offset="100%" stop-color="#070A0F"/>
+    </radialGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.12"/>
-      <stop offset="1" stop-color="#A5B4FC" stop-opacity="0.4"/>
+      <stop offset="0%" stop-color="#E2F8F5" stop-opacity="0.7"/>
+      <stop offset="45%" stop-color="#14F1C9" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.35"/>
     </linearGradient>
-    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6366F1"/>
-      <stop offset="0.55" stop-color="#38BDF8"/>
-      <stop offset="1" stop-color="#C084FC"/>
+    <linearGradient id="bracketFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3138"/>
+      <stop offset="50%" stop-color="#0C171D"/>
+      <stop offset="100%" stop-color="#12262E"/>
     </linearGradient>
-    <linearGradient id="brk" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#818CF8"/>
-      <stop offset="1" stop-color="#22D3EE"/>
+    <linearGradient id="tealEdge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#D8FFF8"/>
+      <stop offset="35%" stop-color="#22F3CF"/>
+      <stop offset="75%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#A7F3D0"/>
     </linearGradient>
-    <clipPath id="iris"><circle cx="128" cy="128" r="70"/></clipPath>
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+    <radialGradient id="lensGlass" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#2ADEC7" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#0B222B" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#07131A"/>
+    </radialGradient>
+    <radialGradient id="coralCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFB088"/>
+      <stop offset="45%" stop-color="#FF6B3D"/>
+      <stop offset="100%" stop-color="#E0421B"/>
+    </radialGradient>
+    <filter id="tealGlow" x="-30%" y="-30%" width="160%" height="160%">
       <feGaussianBlur stdDeviation="5"/>
     </filter>
+    <filter id="coralGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
   </defs>
-  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#base)"/>
-  <rect x="16.8" y="16.8" width="222.4" height="222.4" rx="55.2" fill="none" stroke="url(#rim)" stroke-width="1.6"/>
-  <circle cx="128" cy="128" r="74" fill="#6366F1" opacity="0.45" filter="url(#glow)"/>
-  <circle cx="128" cy="128" r="70" fill="url(#glass)"/>
-  <circle cx="128" cy="128" r="70" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.2"/>
-  <g clip-path="url(#iris)"><path d="M152.00 128.00L152.00 193.76M140.00 148.78L83.05 181.66M116.00 148.78L59.05 115.91M104.00 128.00L104.00 62.24M116.00 107.22L172.95 74.34M140.00 107.22L196.95 140.09" stroke="#14123A" stroke-width="5" stroke-linecap="butt" fill="none"/></g>
-  <circle cx="128" cy="128" r="24" fill="#14123A"/>
-  <path d="M60 78V64a8 8 0 0 1 8-8h14M174 56h14a8 8 0 0 1 8 8v14M196 178v14a8 8 0 0 1-8 8h-14M82 200H68a8 8 0 0 1-8-8v-14"
-        fill="none" stroke="url(#brk)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#bg)"/>
+  <rect x="15" y="15" width="226" height="226" rx="53" fill="none" stroke="url(#rim)" stroke-width="1.8"/>
+  <!-- Upper interlocking viewfinder S-bracket -->
+  <path d="M182 90 V64 Q182 54 172 54 H118 Q110 54 104 60 L60 104 Q52 112 60 120 L86 146 Q92 152 100 152 H108 L82 126 Q77 121 82 116 L120 78 H158 V90 Q158 96 164 96 H176 Q182 96 182 90 Z"
+        fill="#14F1C9" opacity="0.22" filter="url(#tealGlow)"/>
+  <path d="M182 90 V64 Q182 54 172 54 H118 Q110 54 104 60 L60 104 Q52 112 60 120 L86 146 Q92 152 100 152 H108 L82 126 Q77 121 82 116 L120 78 H158 V90 Q158 96 164 96 H176 Q182 96 182 90 Z"
+        fill="url(#bracketFill)" stroke="url(#tealEdge)" stroke-width="3.8" stroke-linejoin="round"/>
+  <!-- Lower interlocking viewfinder S-bracket (180-deg rotational symmetry) -->
+  <path d="M74 166 V192 Q74 202 84 202 H138 Q146 202 152 196 L196 152 Q204 144 196 136 L170 110 Q164 104 156 104 H148 L174 130 Q179 135 174 140 L136 178 H98 V166 Q98 160 92 160 H80 Q74 160 74 166 Z"
+        fill="#14F1C9" opacity="0.22" filter="url(#tealGlow)"/>
+  <path d="M74 166 V192 Q74 202 84 202 H138 Q146 202 152 196 L196 152 Q204 144 196 136 L170 110 Q164 104 156 104 H148 L174 130 Q179 135 174 140 L136 178 H98 V166 Q98 160 92 160 H80 Q74 160 74 166 Z"
+        fill="url(#bracketFill)" stroke="url(#tealEdge)" stroke-width="3.8" stroke-linejoin="round"/>
+  <!-- Central optical prism lens + coral recording spark -->
+  <circle cx="128" cy="128" r="20" fill="url(#lensGlass)" stroke="url(#tealEdge)" stroke-width="2.4"/>
+  <circle cx="128" cy="128" r="13.5" fill="none" stroke="#67E8F9" stroke-opacity="0.35" stroke-width="1.2"/>
+  <circle cx="128" cy="128" r="7.5" fill="#FF6B3D" opacity="0.65" filter="url(#coralGlow)"/>
+  <circle cx="128" cy="128" r="5.6" fill="url(#coralCore)"/>
 </svg>

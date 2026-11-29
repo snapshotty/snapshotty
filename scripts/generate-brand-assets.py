@@ -5,7 +5,6 @@ Inputs : assets/branding/snapshotty-icon-master.png  (1024px squircle master, RG
 Outputs: assets/icons/*.svg, assets/icons/hicolor/<N>x<N>/apps/snapshotty.png,
          assets/icons/snapshotty.ico, assets/branding/*
 """
-import math
 import os
 import sys
 
@@ -18,88 +17,92 @@ MASTER = os.path.join(BRAND, "snapshotty-icon-master.png")
 SIZES = [16, 22, 24, 32, 48, 64, 96, 128, 192, 256, 512]
 
 
-def blade_gaps(cx, cy, r_out, r_in, n=6):
-    """Shutter separator lines: tangent to an inner circle, ending on the outer rim."""
-    parts = []
-    for i in range(n):
-        a = 2 * math.pi * i / n
-        # point on the inner circle
-        ix, iy = cx + r_in * math.cos(a), cy + r_in * math.sin(a)
-        # tangent direction
-        tx, ty = -math.sin(a), math.cos(a)
-        # extend tangent to the outer circle
-        t = math.sqrt(r_out**2 - r_in**2)
-        ox, oy = ix + tx * t, iy + ty * t
-        parts.append(f"M{ix:.2f} {iy:.2f}L{ox:.2f} {oy:.2f}")
-    return "".join(parts)
-
-
 def app_icon_svg():
-    cx = cy = 128
-    gaps = blade_gaps(cx, cy, 70, 24)
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3A3C48"/>
-      <stop offset="0.45" stop-color="#1B1C2B"/>
-      <stop offset="1" stop-color="#14123A"/>
-    </linearGradient>
+    <radialGradient id="bg" cx="50%" cy="46%" r="65%">
+      <stop offset="0%" stop-color="#11242B"/>
+      <stop offset="55%" stop-color="#0B1319"/>
+      <stop offset="100%" stop-color="#070A0F"/>
+    </radialGradient>
     <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.85"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.12"/>
-      <stop offset="1" stop-color="#A5B4FC" stop-opacity="0.4"/>
+      <stop offset="0%" stop-color="#E2F8F5" stop-opacity="0.7"/>
+      <stop offset="45%" stop-color="#14F1C9" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.35"/>
     </linearGradient>
-    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6366F1"/>
-      <stop offset="0.55" stop-color="#38BDF8"/>
-      <stop offset="1" stop-color="#C084FC"/>
+    <linearGradient id="bracketFill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3138"/>
+      <stop offset="50%" stop-color="#0C171D"/>
+      <stop offset="100%" stop-color="#12262E"/>
     </linearGradient>
-    <linearGradient id="brk" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#818CF8"/>
-      <stop offset="1" stop-color="#22D3EE"/>
+    <linearGradient id="tealEdge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#D8FFF8"/>
+      <stop offset="35%" stop-color="#22F3CF"/>
+      <stop offset="75%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#A7F3D0"/>
     </linearGradient>
-    <clipPath id="iris"><circle cx="{cx}" cy="{cy}" r="70"/></clipPath>
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+    <radialGradient id="lensGlass" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#2ADEC7" stop-opacity="0.45"/>
+      <stop offset="55%" stop-color="#0B222B" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#07131A"/>
+    </radialGradient>
+    <radialGradient id="coralCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFB088"/>
+      <stop offset="45%" stop-color="#FF6B3D"/>
+      <stop offset="100%" stop-color="#E0421B"/>
+    </radialGradient>
+    <filter id="tealGlow" x="-30%" y="-30%" width="160%" height="160%">
       <feGaussianBlur stdDeviation="5"/>
     </filter>
+    <filter id="coralGlow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
   </defs>
-  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#base)"/>
-  <rect x="16.8" y="16.8" width="222.4" height="222.4" rx="55.2" fill="none" stroke="url(#rim)" stroke-width="1.6"/>
-  <circle cx="{cx}" cy="{cy}" r="74" fill="#6366F1" opacity="0.45" filter="url(#glow)"/>
-  <circle cx="{cx}" cy="{cy}" r="70" fill="url(#glass)"/>
-  <circle cx="{cx}" cy="{cy}" r="70" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="1.2"/>
-  <g clip-path="url(#iris)"><path d="{gaps}" stroke="#14123A" stroke-width="5" stroke-linecap="butt" fill="none"/></g>
-  <circle cx="{cx}" cy="{cy}" r="24" fill="#14123A"/>
-  <path d="M60 78V64a8 8 0 0 1 8-8h14M174 56h14a8 8 0 0 1 8 8v14M196 178v14a8 8 0 0 1-8 8h-14M82 200H68a8 8 0 0 1-8-8v-14"
-        fill="none" stroke="url(#brk)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#bg)"/>
+  <rect x="15" y="15" width="226" height="226" rx="53" fill="none" stroke="url(#rim)" stroke-width="1.8"/>
+  <!-- Upper interlocking viewfinder S-bracket -->
+  <path d="M182 90 V64 Q182 54 172 54 H118 Q110 54 104 60 L60 104 Q52 112 60 120 L86 146 Q92 152 100 152 H108 L82 126 Q77 121 82 116 L120 78 H158 V90 Q158 96 164 96 H176 Q182 96 182 90 Z"
+        fill="#14F1C9" opacity="0.22" filter="url(#tealGlow)"/>
+  <path d="M182 90 V64 Q182 54 172 54 H118 Q110 54 104 60 L60 104 Q52 112 60 120 L86 146 Q92 152 100 152 H108 L82 126 Q77 121 82 116 L120 78 H158 V90 Q158 96 164 96 H176 Q182 96 182 90 Z"
+        fill="url(#bracketFill)" stroke="url(#tealEdge)" stroke-width="3.8" stroke-linejoin="round"/>
+  <!-- Lower interlocking viewfinder S-bracket (180-deg rotational symmetry) -->
+  <path d="M74 166 V192 Q74 202 84 202 H138 Q146 202 152 196 L196 152 Q204 144 196 136 L170 110 Q164 104 156 104 H148 L174 130 Q179 135 174 140 L136 178 H98 V166 Q98 160 92 160 H80 Q74 160 74 166 Z"
+        fill="#14F1C9" opacity="0.22" filter="url(#tealGlow)"/>
+  <path d="M74 166 V192 Q74 202 84 202 H138 Q146 202 152 196 L196 152 Q204 144 196 136 L170 110 Q164 104 156 104 H148 L174 130 Q179 135 174 140 L136 178 H98 V166 Q98 160 92 160 H80 Q74 160 74 166 Z"
+        fill="url(#bracketFill)" stroke="url(#tealEdge)" stroke-width="3.8" stroke-linejoin="round"/>
+  <!-- Central optical prism lens + coral recording spark -->
+  <circle cx="128" cy="128" r="20" fill="url(#lensGlass)" stroke="url(#tealEdge)" stroke-width="2.4"/>
+  <circle cx="128" cy="128" r="13.5" fill="none" stroke="#67E8F9" stroke-opacity="0.35" stroke-width="1.2"/>
+  <circle cx="128" cy="128" r="7.5" fill="#FF6B3D" opacity="0.65" filter="url(#coralGlow)"/>
+  <circle cx="128" cy="128" r="5.6" fill="url(#coralCore)"/>
 </svg>
 """
 
 
 def tray_svg():
-    gaps = blade_gaps(12, 12, 6.4, 2.4)
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M3.5 8V6.5a3 3 0 0 1 3-3H8M16 3.5h1.5a3 3 0 0 1 3 3V8M20.5 16v1.5a3 3 0 0 1-3 3H16M8 20.5H6.5a3 3 0 0 1-3-3V16"/>
-  <circle cx="12" cy="12" r="6.4"/>
-  <path d="{gaps}" stroke-width="1.3"/>
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M18.5 8.5V5.5a1.5 1.5 0 0 0-1.5-1.5h-5.2a1.5 1.5 0 0 0-1.06.44L4.9 10.28a1.5 1.5 0 0 0 0 2.12l2.9 2.9"/>
+  <path d="M5.5 15.5v3a1.5 1.5 0 0 0 1.5 1.5h5.2a1.5 1.5 0 0 0 1.06-.44l5.84-5.84a1.5 1.5 0 0 0 0-2.12l-2.9-2.9"/>
+  <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none"/>
 </svg>
 """
 
 
 def recording_svg():
-    gaps = blade_gaps(128, 128, 62, 20)
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="rec" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#F87171"/>
-      <stop offset="1" stop-color="#DC2626"/>
+      <stop offset="0%" stop-color="#FF6B4A"/>
+      <stop offset="100%" stop-color="#DC2626"/>
     </linearGradient>
-    <clipPath id="iris"><circle cx="128" cy="128" r="62"/></clipPath>
   </defs>
-  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#rec)"/>
-  <circle cx="128" cy="128" r="62" fill="#FFFFFF" fill-opacity="0.96"/>
-  <g clip-path="url(#iris)"><path d="{gaps}" stroke="#DC2626" stroke-width="5" fill="none"/></g>
-  <circle cx="128" cy="128" r="20" fill="#DC2626"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#rec)"/>
+  <path d="M182 90 V64 Q182 54 172 54 H118 Q110 54 104 60 L60 104 Q52 112 60 120 L86 146 Q92 152 100 152 H108 L82 126 Q77 121 82 116 L120 78 H158 V90 Q158 96 164 96 H176 Q182 96 182 90 Z"
+        fill="#FFFFFF" fill-opacity="0.96"/>
+  <path d="M74 166 V192 Q74 202 84 202 H138 Q146 202 152 196 L196 152 Q204 144 196 136 L170 110 Q164 104 156 104 H148 L174 130 Q179 135 174 140 L136 178 H98 V166 Q98 160 92 160 H80 Q74 160 74 166 Z"
+        fill="#FFFFFF" fill-opacity="0.96"/>
+  <circle cx="128" cy="128" r="17" fill="#FFFFFF" fill-opacity="0.96"/>
+  <circle cx="128" cy="128" r="8.5" fill="#DC2626"/>
 </svg>
 """
 
@@ -132,6 +135,7 @@ def main():
     os.makedirs(scal, exist_ok=True)
     write(os.path.join(scal, "snapshotty.svg"), app_icon_svg())
     sym = os.path.join(ICONS, "hicolor", "symbolic", "apps")
+    os.makedirs(sym, exist_ok=True)
     write(os.path.join(sym, "snapshotty-symbolic.svg"), tray_svg())
     print("brand assets generated")
 

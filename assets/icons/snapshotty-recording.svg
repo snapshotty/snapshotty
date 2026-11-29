@@ -1,13 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="rec" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#F87171"/>
-      <stop offset="1" stop-color="#DC2626"/>
+      <stop offset="0%" stop-color="#FF6B4A"/>
+      <stop offset="100%" stop-color="#DC2626"/>
     </linearGradient>
-    <clipPath id="iris"><circle cx="128" cy="128" r="62"/></clipPath>
   </defs>
-  <rect x="16" y="16" width="224" height="224" rx="56" fill="url(#rec)"/>
-  <circle cx="128" cy="128" r="62" fill="#FFFFFF" fill-opacity="0.96"/>
-  <g clip-path="url(#iris)"><path d="M148.00 128.00L148.00 186.69M138.00 145.32L87.18 174.66M118.00 145.32L67.18 115.98M108.00 128.00L108.00 69.31M118.00 110.68L168.82 81.34M138.00 110.68L188.82 140.02" stroke="#DC2626" stroke-width="5" fill="none"/></g>
-  <circle cx="128" cy="128" r="20" fill="#DC2626"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#rec)"/>
+  <path d="M182 90 V64 Q182 54 172 54 H118 Q110 54 104 60 L60 104 Q52 112 60 120 L86 146 Q92 152 100 152 H108 L82 126 Q77 121 82 116 L120 78 H158 V90 Q158 96 164 96 H176 Q182 96 182 90 Z"
+        fill="#FFFFFF" fill-opacity="0.96"/>
+  <path d="M74 166 V192 Q74 202 84 202 H138 Q146 202 152 196 L196 152 Q204 144 196 136 L170 110 Q164 104 156 104 H148 L174 130 Q179 135 174 140 L136 178 H98 V166 Q98 160 92 160 H80 Q74 160 74 166 Z"
+        fill="#FFFFFF" fill-opacity="0.96"/>
+  <circle cx="128" cy="128" r="17" fill="#FFFFFF" fill-opacity="0.96"/>
+  <circle cx="128" cy="128" r="8.5" fill="#DC2626"/>
 </svg>
