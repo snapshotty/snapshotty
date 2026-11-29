@@ -1582,11 +1582,11 @@ fn recipe_export_import_needs_review_and_id_remapping() {
         }))
     );
 
-    for idx in 2..6 {
+    for (idx, candidate) in req.candidates.iter().enumerate().take(6).skip(2) {
         assert!(
-            req.candidates[idx].automation.needs_review,
+            candidate.automation.needs_review,
             "Candidate {idx} ({}) must be flagged needs_review on import!",
-            req.candidates[idx].automation.name
+            candidate.automation.name
         );
     }
 
