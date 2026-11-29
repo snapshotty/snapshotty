@@ -18,9 +18,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-linux-x86_64:
-    name: Build Linux x86_64 binaries & .deb
-    runs-on: ubuntu-24.04
+  build-linux:
+    name: Build Linux ${{ matrix.arch }} (.deb, .rpm, .AppImage, .tar.xz)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs-on: ubuntu-24.04
+          - arch: aarch64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
 
@@ -41,15 +49,19 @@ jobs:
             libx11-dev \
             libxcb1-dev \
             desktop-file-utils \
-            appstream
+            appstream \
+            file \
+            curl
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.arch }}
 
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
+      - name: Install cargo-deb and cargo-generate-rpm
+        run: cargo install cargo-deb cargo-generate-rpm --locked
 
       - name: Validate packaging metadata
         run: |
@@ -59,15 +71,26 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked -p snapshotty-cli -p snapshotty-app
 
-      - name: Build Debian package
+      - name: Build Debian package (.deb)
         run: cargo deb -p snapshotty-app --no-build
 
-      - name: Package release archive and checksums
+      - name: Build RPM package (.rpm)
+        run: cargo generate-rpm -p crates/snapshotty-app
+
+      - name: Build AppImage (.AppImage)
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME:-${{ inputs.tag || 'snapshot' }}}"
-          STAGE="dist/snapshotty-${TAG}-linux-x86_64"
+          TAG="${{ inputs.tag || github.ref_name }}"
+          ARCH="${{ matrix.arch }}" bash scripts/package-appimage.sh "$TAG" dist
+
+      - name: Package portable archive (.tar.xz) and collect artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          ARCH="${{ matrix.arch }}"
+          STAGE="dist/snapshotty-${TAG}-linux-${ARCH}"
           mkdir -p "$STAGE/bin" "$STAGE/packaging" "$STAGE/assets" "$STAGE/gnome-extension"
           cp target/release/snapshotty target/release/snapshotty-app "$STAGE/bin/"
           cp LICENSE README.md CHANGELOG.md "$STAGE/"
@@ -76,23 +99,52 @@ jobs:
           cp -r gnome-extension/* "$STAGE/gnome-extension/"
           cp scripts/install-local.sh scripts/uninstall-local.sh "$STAGE/"
 
-          tar -C dist -cJf "dist/snapshotty-${TAG}-linux-x86_64.tar.xz" "snapshotty-${TAG}-linux-x86_64"
+          tar -C dist -cJf "dist/snapshotty-${TAG}-linux-${ARCH}.tar.xz" "snapshotty-${TAG}-linux-${ARCH}"
           cp target/debian/*.deb dist/
-
-          (
-            cd dist
-            sha256sum *.tar.xz *.deb > SHA256SUMS.txt
-          )
+          cp target/generate-rpm/*.rpm dist/
           ls -lh dist/
 
-      - name: Upload release artifacts
+      - name: Upload architecture artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: snapshotty-linux-x86_64
+          name: snapshotty-linux-${{ matrix.arch }}
           path: |
             dist/*.tar.xz
             dist/*.deb
-            dist/SHA256SUMS.txt
+            dist/*.rpm
+            dist/*.AppImage
+
+  publish-release:
+    name: Publish Multi-Platform Release
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all architecture artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: snapshotty-linux-*
+          merge-multiple: true
+          path: release-dist
+
+      - name: Include Arch PKGBUILD and generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp packaging/PKGBUILD release-dist/PKGBUILD
+          (
+            cd release-dist
+            sha256sum *.tar.xz *.deb *.rpm *.AppImage PKGBUILD > SHA256SUMS.txt
+          )
+          ls -lh release-dist/
+          cat release-dist/SHA256SUMS.txt
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshotty-release-all
+          path: release-dist/*
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -102,6 +154,9 @@ jobs:
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
-            dist/*.tar.xz
-            dist/*.deb
-            dist/SHA256SUMS.txt
+            release-dist/*.tar.xz
+            release-dist/*.deb
+            release-dist/*.rpm
+            release-dist/*.AppImage
+            release-dist/PKGBUILD
+            release-dist/SHA256SUMS.txt

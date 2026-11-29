@@ -1,0 +1,75 @@
+# Maintainer: Snapshotty Contributors <opensource@snapshotty.app>
+pkgname=snapshotty
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Native Linux screenshot, screen recording, annotation, video editor, CLI & MCP suite"
+arch=('x86_64' 'aarch64')
+url="https://github.com/snapshotty/snapshotty"
+license=('BSD-3-Clause')
+depends=(
+  'gtk4'
+  'cairo'
+  'pango'
+  'gstreamer'
+  'gst-plugins-base-libs'
+  'dbus'
+  'sqlite'
+  'openssl'
+  'wayland'
+  'libx11'
+  'libxcb'
+  'ffmpeg'
+  'tesseract'
+  'pipewire'
+  'xdg-desktop-portal'
+)
+optdepends=(
+  'wl-clipboard: Wayland clipboard integration'
+  'xclip: X11 clipboard integration'
+  'tesseract-data-eng: English OCR language data'
+)
+makedepends=('cargo' 'pkgconf')
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/snapshotty/snapshotty/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release -p snapshotty-cli -p snapshotty-app
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  install -Dm755 target/release/snapshotty "${pkgdir}/usr/bin/snapshotty"
+  install -Dm755 target/release/snapshotty-app "${pkgdir}/usr/bin/snapshotty-app"
+
+  install -Dm644 packaging/snapshotty.desktop "${pkgdir}/usr/share/applications/snapshotty.desktop"
+  install -Dm644 packaging/app.snapshotty.Snapshotty.metainfo.xml "${pkgdir}/usr/share/metainfo/app.snapshotty.Snapshotty.metainfo.xml"
+  install -Dm644 packaging/snapshotty-autostart.desktop "${pkgdir}/etc/xdg/autostart/snapshotty-autostart.desktop"
+
+  for size in 16 22 24 32 48 64 96 128 192 256 512; do
+    install -Dm644 "assets/icons/hicolor/${size}x${size}/apps/snapshotty.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/snapshotty.png"
+  done
+  install -Dm644 assets/icons/snapshotty.svg "${pkgdir}/usr/share/icons/hicolor/scalable/apps/snapshotty.svg"
+  install -Dm644 assets/icons/snapshotty-symbolic.svg "${pkgdir}/usr/share/icons/hicolor/symbolic/apps/snapshotty-symbolic.svg"
+
+  install -d "${pkgdir}/usr/share/snapshotty/branding" \
+             "${pkgdir}/usr/share/snapshotty/sounds" \
+             "${pkgdir}/usr/share/snapshotty/wallpapers" \
+             "${pkgdir}/usr/share/gnome-shell/extensions/snapshotty-shell@snapshotty.app"
+  install -m644 assets/branding/*.png "${pkgdir}/usr/share/snapshotty/branding/"
+  install -m644 assets/sounds/*.ogg "${pkgdir}/usr/share/snapshotty/sounds/"
+  install -m644 assets/wallpapers/*.jpg "${pkgdir}/usr/share/snapshotty/wallpapers/"
+  install -m644 gnome-extension/snapshotty-shell@snapshotty.app/* \
+    "${pkgdir}/usr/share/gnome-shell/extensions/snapshotty-shell@snapshotty.app/"
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

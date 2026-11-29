@@ -51,6 +51,7 @@ jobs:
           bash -n scripts/uninstall-local.sh
           bash -n scripts/verify-parity.sh
           bash -n scripts/check-brand-cleanliness.sh
+          bash -n scripts/package-appimage.sh
           bash -n "packaging/nautilus-script/Run Snapshotty Automation"
 
   build-and-test:
@@ -98,8 +99,16 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
 
   build-apps:
-    name: Build Release Binaries & .deb
-    runs-on: ubuntu-24.04
+    name: Build Linux ${{ matrix.arch }} (.deb, .rpm, .AppImage)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runs-on: ubuntu-24.04
+          - arch: aarch64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
     steps:
       - uses: actions/checkout@v4
 
@@ -118,27 +127,40 @@ jobs:
             libssl-dev \
             libwayland-dev \
             libx11-dev \
-            libxcb1-dev
+            libxcb1-dev \
+            desktop-file-utils \
+            file \
+            curl
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-apps-${{ matrix.arch }}
 
-      - name: Install cargo-deb
-        run: cargo install cargo-deb --locked
+      - name: Install cargo-deb and cargo-generate-rpm
+        run: cargo install cargo-deb cargo-generate-rpm --locked
 
       - name: Build release binaries
         run: cargo build --release --locked -p snapshotty-cli -p snapshotty-app
 
-      - name: Build Debian package
+      - name: Build Debian package (.deb)
         run: cargo deb -p snapshotty-app --no-build
+
+      - name: Build RPM package (.rpm)
+        run: cargo generate-rpm -p crates/snapshotty-app
+
+      - name: Build AppImage (.AppImage)
+        run: ARCH="${{ matrix.arch }}" bash scripts/package-appimage.sh "ci-${GITHUB_SHA::7}" dist
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: snapshotty-ci-linux-x86_64
+          name: snapshotty-ci-linux-${{ matrix.arch }}
           path: |
             target/release/snapshotty
             target/release/snapshotty-app
             target/debian/*.deb
+            target/generate-rpm/*.rpm
+            dist/*.AppImage

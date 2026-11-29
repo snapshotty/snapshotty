@@ -94,3 +94,49 @@ assets = [
     ["../../assets/wallpapers/*.jpg", "usr/share/snapshotty/wallpapers/", "644"],
     ["../../gnome-extension/snapshotty-shell@snapshotty.app/*", "usr/share/gnome-shell/extensions/snapshotty-shell@snapshotty.app/", "644"],
 ]
+
+[package.metadata.generate-rpm]
+name = "snapshotty"
+summary = "Native Linux screenshot, screen recording, annotation & studio suite"
+assets = [
+    { source = "target/release/snapshotty-app", dest = "/usr/bin/snapshotty-app", mode = "755" },
+    { source = "target/release/snapshotty", dest = "/usr/bin/snapshotty", mode = "755" },
+    { source = "packaging/snapshotty.desktop", dest = "/usr/share/applications/snapshotty.desktop", mode = "644" },
+    { source = "packaging/app.snapshotty.Snapshotty.metainfo.xml", dest = "/usr/share/metainfo/app.snapshotty.Snapshotty.metainfo.xml", mode = "644" },
+    { source = "packaging/snapshotty-autostart.desktop", dest = "/etc/xdg/autostart/snapshotty-autostart.desktop", mode = "644" },
+    { source = "assets/icons/hicolor/16x16/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/16x16/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/22x22/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/22x22/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/24x24/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/24x24/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/32x32/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/32x32/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/48x48/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/48x48/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/64x64/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/64x64/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/96x96/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/96x96/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/128x128/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/128x128/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/192x192/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/192x192/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/256x256/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/256x256/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/hicolor/512x512/apps/snapshotty.png", dest = "/usr/share/icons/hicolor/512x512/apps/snapshotty.png", mode = "644" },
+    { source = "assets/icons/snapshotty.svg", dest = "/usr/share/icons/hicolor/scalable/apps/snapshotty.svg", mode = "644" },
+    { source = "assets/icons/snapshotty-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/snapshotty-symbolic.svg", mode = "644" },
+    { source = "assets/branding/*.png", dest = "/usr/share/snapshotty/branding/", mode = "644" },
+    { source = "assets/sounds/*.ogg", dest = "/usr/share/snapshotty/sounds/", mode = "644" },
+    { source = "assets/wallpapers/*.jpg", dest = "/usr/share/snapshotty/wallpapers/", mode = "644" },
+    { source = "gnome-extension/snapshotty-shell@snapshotty.app/*", dest = "/usr/share/gnome-shell/extensions/snapshotty-shell@snapshotty.app/", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/snapshotty/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/snapshotty/README.md", mode = "644", doc = true },
+    { source = "CHANGELOG.md", dest = "/usr/share/doc/snapshotty/CHANGELOG.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+gtk4 = "*"
+cairo = "*"
+pango = "*"
+gstreamer1 = "*"
+gstreamer1-plugins-base = "*"
+sqlite-libs = "*"
+dbus-libs = "*"
+pipewire = "*"
+xdg-desktop-portal = "*"
+wl-clipboard = "*"
+
+[package.metadata.generate-rpm.recommends]
+tesseract = "*"

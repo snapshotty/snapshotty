@@ -1,4 +1,4 @@
-.PHONY: help check fmt fmt-check lint test doc build release deb install uninstall verify brand-check validate-desktop clean
+.PHONY: help check fmt fmt-check lint test doc build release deb rpm appimage install uninstall verify brand-check validate-desktop clean
 
 CARGO ?= cargo
 
@@ -45,6 +45,12 @@ release:
 
 deb: release
 	$(CARGO) deb -p snapshotty-app --no-build
+
+rpm: release
+	$(CARGO) generate-rpm -p crates/snapshotty-app
+
+appimage: release
+	bash scripts/package-appimage.sh
 
 install:
 	./scripts/install-local.sh
