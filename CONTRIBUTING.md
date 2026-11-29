@@ -14,7 +14,7 @@ All contributors and community members are expected to uphold our [Code of Condu
    ```bash
    rustup component add rustfmt clippy
    ```
-2. **Linux system libraries** (GTK4, Cairo, Pango, GStreamer, SQLite, OpenSSL, Wayland/X11 headers, FFmpeg, Tesseract). See the [System Requirements](README.md#system-requirements) section in `README.md` for copy-paste install commands on Ubuntu/Debian, Fedora, and Arch Linux.
+2. **Linux system libraries** (GTK4, Cairo, Pango, GStreamer, D-Bus, SQLite, OpenSSL, Wayland/X11 headers, FFmpeg, Tesseract). See the [System Requirements](README.md#system-requirements) section in `README.md` for copy-paste install commands on Ubuntu/Debian, Fedora, and Arch Linux.
 3. Optional metadata validators used in CI:
    - `desktop-file-validate` (`desktop-file-utils`)
    - `appstreamcli` (`appstream`)

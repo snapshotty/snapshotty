@@ -100,6 +100,7 @@ sudo apt-get install -y \
   libpango1.0-dev \
   libgstreamer1.0-dev \
   libgstreamer-plugins-base1.0-dev \
+  libdbus-1-dev \
   libsqlite3-dev \
   libssl-dev \
   libwayland-dev \
@@ -125,6 +126,7 @@ sudo dnf install -y \
   pango-devel \
   gstreamer1-devel \
   gstreamer1-plugins-base-devel \
+  dbus-devel \
   sqlite-devel \
   openssl-devel \
   wayland-devel \
@@ -150,6 +152,7 @@ sudo pacman -S --needed \
   pango \
   gstreamer \
   gst-plugins-base-libs \
+  dbus \
   sqlite \
   openssl \
   wayland \
