@@ -357,8 +357,10 @@ impl RecordingHud {
             return;
         };
         let prefs = coord.ctx.prefs();
-        let draw_border =
-            prefs.recording.recording_show_area_border && !coord.display.is_shell_bridge_active();
+        // The shell extension draws its own frame only while it is actually answering on D-Bus;
+        // a constructible proxy alone does not mean the extension is running.
+        let draw_border = prefs.recording.recording_show_area_border
+            && !coord.display.is_shell_extension_active();
         let draw_ripples = active_recording && ripples.is_some();
         if !draw_border && !draw_ripples && docked_pill.is_none() {
             return;

@@ -1809,10 +1809,6 @@ impl DisplayBackend {
         }
     }
 
-    pub fn is_shell_bridge_active(&self) -> bool {
-        self.shell_proxy().is_some()
-    }
-
     pub fn show_recording_mask(&self, rect: Rect, dim_outside: bool) -> bool {
         if let Some(proxy) = self.shell_proxy() {
             return proxy
