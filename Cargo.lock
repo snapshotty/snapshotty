@@ -3573,7 +3573,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
- "gif 0.13.3",
+ "gif 0.14.2",
  "image",
  "ocrs",
  "rayon",
@@ -3621,7 +3621,7 @@ dependencies = [
  "anyhow",
  "cairo-rs",
  "chrono",
- "gif 0.13.3",
+ "gif 0.14.2",
  "image",
  "pango",
  "pangocairo",
