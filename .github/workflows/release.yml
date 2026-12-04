@@ -105,7 +105,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload architecture artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: snapshotty-linux-${{ matrix.arch }}
           path: |
@@ -141,7 +141,7 @@ jobs:
           cat release-dist/SHA256SUMS.txt
 
       - name: Upload combined release bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: snapshotty-release-all
           path: release-dist/*

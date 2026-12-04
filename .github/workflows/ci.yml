@@ -155,7 +155,7 @@ jobs:
         run: ARCH="${{ matrix.arch }}" bash scripts/package-appimage.sh "ci-${GITHUB_SHA::7}" dist
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: snapshotty-ci-linux-${{ matrix.arch }}
           path: |
