@@ -2,6 +2,7 @@
 //! Cursor Styling & Click Sounds, Camera PiP Overlay, Audio Gain / Enhancement,
 //! Offline/Whisper Transcript & Captions Editor (SRT / VTT export), and Canvas Framing.
 
+use super::timeline_view::lock_state;
 use crate::overlays::common::run_blocking;
 use gtk4::prelude::*;
 use snapshotty_annotate::{BackgroundStyle, GradientPreset};
@@ -39,7 +40,7 @@ pub fn build_ai_inspector(
     let shutter_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 1.0, 0.05);
     let cam_pip_sw = gtk4::Switch::new();
     {
-        let st = state.lock().unwrap();
+        let st = lock_state(&state);
         show_cursor_sw.set_active(st.cursor_settings.show);
         click_sound_sw.set_active(st.cursor_settings.click_effect != CursorClickEffect::None);
         camera_blur_sw.set_active(st.motion_blur_settings.is_enabled);
@@ -203,7 +204,7 @@ pub fn build_ai_inspector(
     vbox.append(&smart_zoom_btn);
 
     let cur_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.5, 3.0, 0.1);
-    cur_scale.set_value(state.lock().unwrap().cursor_settings.size);
+    cur_scale.set_value(lock_state(&state).cursor_settings.size);
     {
         let s = state.clone();
         let cb = on_state_edited.clone();
@@ -277,7 +278,7 @@ pub fn build_ai_inspector(
     // ---- 3. Audio & Export Preset ----
     vbox.append(&heading("Audio & Export"));
     let mute_sw = gtk4::Switch::new();
-    mute_sw.set_active(state.lock().unwrap().is_muted);
+    mute_sw.set_active(lock_state(&state).is_muted);
     {
         let s = state.clone();
         let cb = on_state_edited.clone();
@@ -293,7 +294,7 @@ pub fn build_ai_inspector(
     vbox.append(&switch_row("Mute Audio", &mute_sw));
 
     let vol_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 2.0, 0.05);
-    vol_scale.set_value(state.lock().unwrap().export_settings.audio_volume);
+    vol_scale.set_value(lock_state(&state).export_settings.audio_volume);
     {
         let s = state.clone();
         let cb = on_state_edited.clone();
@@ -326,7 +327,7 @@ pub fn build_ai_inspector(
         ("30% size", ExportDimensionPreset::Percent30),
     ];
     let (cur_quality, cur_size, is_gif) = {
-        let g = state.lock().unwrap();
+        let g = lock_state(&state);
         (
             g.export_settings.quality,
             g.export_settings.dimension_preset,
@@ -474,7 +475,7 @@ fn rebuild_caption_list(
     while let Some(ch) = list.first_child() {
         list.remove(&ch);
     }
-    let segs = state.lock().unwrap().captions.segments.clone();
+    let segs = lock_state(state).captions.segments.clone();
     if segs.is_empty() {
         let empty = gtk4::Label::new(Some("No captions yet — click Generate Captions."));
         empty.add_css_class("snapshotty-muted");

@@ -382,3 +382,88 @@ fn exports_keep_the_microphone_track_in_every_path() {
         );
     }
 }
+
+#[test]
+fn exporting_a_snapshot_never_blocks_the_live_editor_state() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rec.mp4");
+    generate_synthetic_mp4(&src, 3.0);
+    let mut state = VideoEditorState::open(&src, None).unwrap();
+    // A split forces the slow frame-by-frame composited exporter.
+    state.seek(1.5);
+    state.split_at_playhead().unwrap();
+    let live = Arc::new(Mutex::new(state));
+
+    // What the Save / Export buttons do: copy the state under a short lock, then work on the copy.
+    let snapshot = live.lock().unwrap().clone();
+    let out = dir.path().join("out.mp4");
+    let out_worker = out.clone();
+    let worker = std::thread::spawn(move || {
+        VideoEditorExporter::export(&snapshot, &out_worker, None).unwrap();
+    });
+
+    // Meanwhile the UI thread keeps locking the live state (draw, hover, playback pump).
+    let mut worst = Duration::ZERO;
+    let mut locked_while_exporting = 0;
+    for _ in 0..200 {
+        let started = Instant::now();
+        {
+            let mut g = live.lock().unwrap();
+            g.seek(0.5);
+        }
+        worst = worst.max(started.elapsed());
+        if !worker.is_finished() {
+            locked_while_exporting += 1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    worker.join().unwrap();
+    assert!(
+        locked_while_exporting > 5,
+        "export finished too quickly for the test to prove anything"
+    );
+    assert!(
+        worst < Duration::from_millis(100),
+        "the UI thread waited {worst:?} for the editor state during an export"
+    );
+    assert!(MediaProbeInfo::probe(&out).unwrap().duration_seconds > 2.5);
+}
+
+#[test]
+fn saving_a_snapshot_and_applying_it_back_keeps_the_live_state_consistent() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rec.mp4");
+    generate_synthetic_mp4(&src, 3.0);
+    let store = snapshotty_video::VideoEditorSessionStore::new(dir.path().join("sessions"));
+
+    let mut live = VideoEditorState::open_with_session_store(&src, Some(&store), None).unwrap();
+    let id = live.clips[0].id;
+    assert!(live.trim_clip(id, Some(0.5), Some(2.5)));
+    assert!(live.has_unsaved_changes);
+
+    // The UI saves a copy, then copies the new editing source back and marks the state saved.
+    let mut snapshot = live.clone();
+    VideoEditorExporter::save_in_place_with_session(&mut snapshot, &store, None).unwrap();
+    live.editing_source_path = snapshot.editing_source_path.clone();
+    live.mark_as_saved();
+    assert!(!live.has_unsaved_changes);
+    assert_ne!(
+        live.editing_source_path, src,
+        "edits are rendered from the preserved master"
+    );
+
+    // The file on disk is the trimmed result (2.0 s)...
+    let saved = MediaProbeInfo::probe(&src).unwrap().duration_seconds;
+    assert!((saved - 2.0).abs() < 0.2, "saved file is {saved} s");
+    // ...and reopening restores the edit on top of the untouched original.
+    let reopened = VideoEditorState::open_with_session_store(&src, Some(&store), None).unwrap();
+    assert!((reopened.clips[0].source_start - 0.5).abs() < 1e-6);
+    assert!((reopened.clips[0].source_end - 2.5).abs() < 1e-6);
+    assert!(
+        (reopened.duration - 3.0).abs() < 0.2,
+        "master keeps its full length"
+    );
+}

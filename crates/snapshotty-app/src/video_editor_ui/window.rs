@@ -5,7 +5,7 @@ use super::ai_panel::build_ai_inspector;
 use super::player::{
     AudioPreview, CameraOverlay, FrameJob, PreviewEngine, ZoomContext, build_mapped_paths,
 };
-use super::timeline_view::{TimelineHost, TimelineView, format_bytes, format_time};
+use super::timeline_view::{TimelineHost, TimelineView, format_bytes, format_time, lock_state};
 use crate::overlays::common::run_blocking;
 use crate::state::{AppAction, AppContext};
 use gtk4::gdk;
@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -142,7 +143,7 @@ impl VideoEditorWindowManager {
 
         impl HostBridge {
             fn request_frame(&self) {
-                let st = self.state.lock().unwrap();
+                let st = lock_state(&self.state);
                 let t = st.playhead;
                 let placements = st.placements();
                 let Some((clip, src_t)) = st.source_context_at(t) else {
@@ -484,28 +485,90 @@ impl VideoEditorWindowManager {
                 b.timeline_edited();
             });
         }
+        // While Save / Export runs the editing UI is locked and a progress bar is shown. The work
+        // happens on a copy of the editor state, so the UI thread never waits for it.
+        let busy = Rc::new(Cell::new(false));
+        let busy_flag = busy.clone();
+        let busy_for_key = busy.clone();
+        let busy_for_pump = busy.clone();
+        let progress = Arc::new(AtomicU32::new(0));
+        let progress_bar = gtk4::ProgressBar::new();
+        progress_bar.set_size_request(140, -1);
+        progress_bar.set_valign(gtk4::Align::Center);
+        progress_bar.set_visible(false);
+        top_bar.insert_child_after(&progress_bar, Some(&size_lbl));
+        let bar_for_pump = progress_bar.clone();
+        let busy_targets: Rc<RefCell<Vec<gtk4::Widget>>> = Rc::new(RefCell::new(vec![
+            undo_btn.clone().upcast(),
+            redo_btn.clone().upcast(),
+            timeline.widget.clone().upcast(),
+        ]));
+        let progress_for_pump = progress.clone();
+        let set_busy: Rc<dyn Fn(bool)> = {
+            let busy = busy.clone();
+            let progress = progress.clone();
+            let bar = progress_bar.clone();
+            let targets = busy_targets.clone();
+            let save = save_btn.clone();
+            let export = export_btn.clone();
+            Rc::new(move |on: bool| {
+                busy.set(on);
+                progress.store(0, Ordering::Relaxed);
+                bar.set_fraction(0.0);
+                bar.set_visible(on);
+                save.set_sensitive(!on);
+                export.set_sensitive(!on);
+                for w in targets.borrow().iter() {
+                    w.set_sensitive(!on);
+                }
+            })
+        };
         {
             let s = state.clone();
             let ctx = self.ctx.clone();
-            save_btn.connect_clicked(move |btn| {
-                btn.set_sensitive(false);
-                let btn_c = btn.clone();
-                let s_bg = s.clone();
+            let set_busy = set_busy.clone();
+            let progress = progress.clone();
+            save_btn.connect_clicked(move |_| {
+                if busy.get() {
+                    return;
+                }
+                set_busy(true);
+                let snapshot = lock_state(&s).clone();
                 let store = ctx.video_sessions.clone();
                 let ctx_d = ctx.clone();
+                let s_done = s.clone();
+                let set_busy_done = set_busy.clone();
+                let progress_bg = progress.clone();
                 run_blocking(
-                    move || -> anyhow::Result<()> {
-                        let mut g = s_bg.lock().map_err(|_| anyhow::anyhow!("state locked"))?;
-                        VideoEditorExporter::save_in_place_with_session(&mut g, &store, None)
+                    move || -> anyhow::Result<PathBuf> {
+                        let mut snap = snapshot;
+                        let report = move |p: f64| {
+                            progress_bg
+                                .store((p.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+                        };
+                        VideoEditorExporter::save_in_place_with_session(
+                            &mut snap,
+                            &store,
+                            Some(&report),
+                        )?;
+                        Ok(snap.editing_source_path.clone())
                     },
                     move |res| {
-                        btn_c.set_sensitive(true);
+                        set_busy_done(false);
                         match res {
-                            Ok(()) => ctx_d.dispatch(AppAction::ShowToast {
-                                title: "Saved video in place".into(),
-                                body: None,
-                                is_error: false,
-                            }),
+                            Ok(new_source) => {
+                                // The editing UI was locked, so the live state still equals what was saved.
+                                {
+                                    let mut g = lock_state(&s_done);
+                                    g.editing_source_path = new_source;
+                                    g.mark_as_saved();
+                                }
+                                ctx_d.dispatch(AppAction::ShowToast {
+                                    title: "Saved video in place".into(),
+                                    body: None,
+                                    is_error: false,
+                                });
+                            }
                             Err(e) => ctx_d.dispatch(AppAction::ShowToast {
                                 title: "Save failed".into(),
                                 body: Some(e.to_string()),
@@ -519,16 +582,23 @@ impl VideoEditorWindowManager {
         {
             let s = state.clone();
             let ctx = self.ctx.clone();
-            export_btn.connect_clicked(move |btn| {
-                btn.set_sensitive(false);
-                let btn_c = btn.clone();
-                let s_bg = s.clone();
+            let busy_c = busy_flag.clone();
+            let set_busy = set_busy.clone();
+            let progress = progress.clone();
+            export_btn.connect_clicked(move |_| {
+                if busy_c.get() {
+                    return;
+                }
+                set_busy(true);
+                let snapshot = lock_state(&s).clone();
+                let set_busy_done = set_busy.clone();
                 let ctx_d = ctx.clone();
                 let paths = ctx.paths.clone();
                 let prefs = ctx.prefs();
+                let progress_bg = progress.clone();
                 run_blocking(
                     move || -> anyhow::Result<PathBuf> {
-                        let g = s_bg.lock().map_err(|_| anyhow::anyhow!("state locked"))?;
+                        let g = snapshot;
                         let dir = if prefs.general.export_location.trim().is_empty() {
                             paths.default_recording_export_dir()
                         } else {
@@ -551,11 +621,15 @@ impl VideoEditorWindowManager {
                             &naming,
                         );
                         let out = CaptureOutputNaming::make_unique_file_path(&dir, &stem, ext);
-                        VideoEditorExporter::export(&g, &out, None)?;
+                        let report = move |p: f64| {
+                            progress_bg
+                                .store((p.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+                        };
+                        VideoEditorExporter::export(&g, &out, Some(&report))?;
                         Ok(out)
                     },
                     move |res| {
-                        btn_c.set_sensitive(true);
+                        set_busy_done(false);
                         match res {
                             Ok(out) => {
                                 let _ = fs::metadata(&out);
@@ -601,6 +675,7 @@ impl VideoEditorWindowManager {
             })
         };
         let inspector = build_ai_inspector(state.clone(), on_edit, on_toast);
+        busy_targets.borrow_mut().push(inspector.clone().upcast());
 
         let main_h = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         main_h.set_vexpand(true);
@@ -647,7 +722,12 @@ impl VideoEditorWindowManager {
             let redo = redo_btn.clone();
             let save = save_btn.clone();
             let export = export_btn.clone();
+            let busy_k = busy_for_key.clone();
             key_ctl.connect_key_pressed(move |_, key, _, mods| {
+                // No editing shortcuts while Save / Export is running.
+                if busy_k.get() {
+                    return glib::Propagation::Stop;
+                }
                 if let Some(focus) = gtk4::prelude::GtkWindowExt::focus(&win_c)
                     && (focus.is::<gtk4::Text>() || focus.is::<gtk4::TextView>())
                 {
@@ -755,9 +835,15 @@ impl VideoEditorWindowManager {
             let au = audio.clone();
             let alive = pump_alive.clone();
             let sp = set_playing.clone();
+            let busy_p = busy_for_pump.clone();
+            let progress_p = progress_for_pump.clone();
+            let bar_p = bar_for_pump.clone();
             glib::timeout_add_local(Duration::from_millis(33), move || {
                 if !alive.get() {
                     return glib::ControlFlow::Break;
+                }
+                if busy_p.get() {
+                    bar_p.set_fraction(f64::from(progress_p.load(Ordering::Relaxed)) / 1000.0);
                 }
                 if prev.poll() {
                     area.queue_draw();

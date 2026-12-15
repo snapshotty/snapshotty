@@ -204,7 +204,8 @@ pub struct TimelineView {
     inner: Rc<TimelineInner>,
 }
 
-fn lock_state(state: &Arc<Mutex<VideoEditorState>>) -> MutexGuard<'_, VideoEditorState> {
+/// Locks the editor state, ignoring poisoning: a panic elsewhere must not cascade into the UI thread.
+pub(super) fn lock_state(state: &Arc<Mutex<VideoEditorState>>) -> MutexGuard<'_, VideoEditorState> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
