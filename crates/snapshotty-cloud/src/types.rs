@@ -741,7 +741,10 @@ pub(crate) fn execute_ureq_reader<R: std::io::Read>(
 ) -> Result<HttpResponse, CloudError> {
     let mut req = agent.request(method, url);
     for (k, v) in headers {
-        if k.eq_ignore_ascii_case("host") || k.eq_ignore_ascii_case("content-length") {
+        // Unlike `execute_ureq` (which sends a slice ureq can measure), a reader has no known size:
+        // keep the caller's Content-Length, otherwise ureq falls back to chunked encoding, which many
+        // upload servers reject or cut short.
+        if k.eq_ignore_ascii_case("host") {
             continue;
         }
         req = req.set(k, v);

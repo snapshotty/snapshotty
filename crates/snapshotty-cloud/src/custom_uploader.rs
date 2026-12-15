@@ -2274,6 +2274,18 @@ mod tests {
             let req = String::from_utf8_lossy(&raw);
             assert!(req.contains("POST /upload HTTP/1.1"));
             assert!(req.contains("multipart/form-data; boundary=SnapshottyBoundary-"));
+            // The body must be sized: most upload servers reject (or cut short) chunked request
+            // bodies, and a missing Content-Length made this test race with the client.
+            assert!(content_length > 0, "request has no Content-Length:\n{req}");
+            assert!(
+                !req.to_ascii_lowercase().contains("transfer-encoding"),
+                "request must not be chunked:\n{req}"
+            );
+            assert_eq!(
+                raw.len(),
+                header_end.unwrap() + content_length,
+                "body length must equal Content-Length"
+            );
             let body = r#"{"data":{"url":"https://cdn.example.com/snapshotty-test.png"}}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
