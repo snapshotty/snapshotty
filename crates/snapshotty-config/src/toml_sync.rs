@@ -117,6 +117,21 @@ impl ConfigurationExporter {
     /// Excludes secrets, history, approved CLI callers, custom uploader definitions,
     /// CLI paths, and consented AI providers.
     pub fn export(prefs: &Preferences, automations: &serde_json::Value) -> String {
+        let mut w = Self::write_all_but_automations(prefs);
+        Self::write_automations(&mut w, automations);
+
+        w.finish()
+    }
+
+    /// Like [`Self::export`], but the `[automations]` section is supplied as finished TOML (it must
+    /// start with its own `[automations]` header). The automations crate owns that format, with
+    /// round-trip, review and hotkey handling that the generic JSON writer cannot express.
+    pub fn export_with_automations_toml(prefs: &Preferences, automations_toml: &str) -> String {
+        let base = Self::write_all_but_automations(prefs).finish();
+        format!("{}\n\n{}", base.trim_end(), automations_toml.trim_start())
+    }
+
+    fn write_all_but_automations(prefs: &Preferences) -> TomlWriter {
         let mut w = TomlWriter::new();
         w.root_int("schema_version", CONFIG_SCHEMA_VERSION);
         w.root_str("snapshotty_min_version", SNAPSHOTTY_MIN_VERSION);
@@ -130,9 +145,7 @@ impl ConfigurationExporter {
         Self::write_cloud(&mut w, prefs);
         Self::write_annotate(&mut w, prefs);
         Self::write_shortcuts(&mut w, prefs);
-        Self::write_automations(&mut w, automations);
-
-        w.finish()
+        w
     }
 
     fn collapse_home(path: &str) -> String {
@@ -2490,8 +2503,23 @@ impl ConfigurationSyncCoordinator {
         store: &PreferencesStore,
         automations: &serde_json::Value,
     ) -> Result<SyncResult> {
+        let exported = ConfigurationExporter::export(&store.get(), automations);
+        self.sync_exported(store, exported)
+    }
+
+    /// [`Self::sync_if_safe`] with the automations section supplied as finished TOML.
+    pub fn sync_if_safe_with_automations_toml(
+        &self,
+        store: &PreferencesStore,
+        automations_toml: &str,
+    ) -> Result<SyncResult> {
+        let exported =
+            ConfigurationExporter::export_with_automations_toml(&store.get(), automations_toml);
+        self.sync_exported(store, exported)
+    }
+
+    fn sync_exported(&self, store: &PreferencesStore, exported: String) -> Result<SyncResult> {
         let prefs = store.get();
-        let exported = ConfigurationExporter::export(&prefs, automations);
         let exported_sig = Self::content_signature(&exported);
 
         if !self.config_path.exists() {
@@ -2899,6 +2927,57 @@ allow_code_steps = true
         assert!(
             !prefs.general.allow_code_steps,
             "allow_code_steps must stay false across TOML import"
+        );
+    }
+
+    #[test]
+    fn automations_section_can_be_supplied_as_finished_toml() {
+        let prefs = Preferences::default();
+        let section = "[automations]\n\n[automations.abc]\nname = \"From codec\"\nenabled = true\n";
+        let text = ConfigurationExporter::export_with_automations_toml(&prefs, section);
+        assert_eq!(text.matches("[automations]").count(), 1, "{text}");
+        assert!(text.contains("[automations.abc]") && text.contains("From codec"));
+        // The generic export stays as before and the rest of the file is identical.
+        let generic = ConfigurationExporter::export(&prefs, &serde_json::json!({}));
+        assert!(text.starts_with(generic.split("[automations]").next().unwrap().trim_end()));
+        assert!(ConfigurationImporter::parse_and_validate(&text).is_ok());
+    }
+
+    #[test]
+    fn sync_with_automations_toml_writes_then_refuses_to_clobber_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = SnapshottyPaths::from_roots(
+            dir.path().join("c"),
+            dir.path().join("d"),
+            dir.path().join("s"),
+        );
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let store = PreferencesStore::new(&paths).unwrap();
+        let coord = ConfigurationSyncCoordinator::new(&paths);
+        let section = "[automations]\n\n[automations.abc]\nname = \"Mine\"\n";
+
+        let first = coord
+            .sync_if_safe_with_automations_toml(&store, section)
+            .unwrap();
+        assert_eq!(first.status, SyncStatus::Synced);
+        let on_disk = std::fs::read_to_string(coord.config_path()).unwrap();
+        assert!(on_disk.contains("name = \"Mine\""));
+        let again = coord
+            .sync_if_safe_with_automations_toml(&store, section)
+            .unwrap();
+        assert_eq!(again.status, SyncStatus::AlreadyCurrent);
+
+        // A user edit that was not applied yet is never overwritten by the background sync.
+        let edited = on_disk.replace("Mine", "Edited by hand");
+        std::fs::write(coord.config_path(), &edited).unwrap();
+        let blocked = coord
+            .sync_if_safe_with_automations_toml(&store, section)
+            .unwrap();
+        assert_eq!(blocked.status, SyncStatus::Conflict);
+        assert_eq!(
+            std::fs::read_to_string(coord.config_path()).unwrap(),
+            edited
         );
     }
 

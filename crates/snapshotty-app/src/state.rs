@@ -3,10 +3,11 @@ use snapshotty_agent::{AgentBridge, AgentRemoteConsent, EndpointCapabilityStore}
 use snapshotty_annotate::{AnnotationSessionStore, CanvasPresetStore};
 use snapshotty_automations::{
     AutomationFileOriginTracker, AutomationFolderAccessStore, AutomationRunLog,
-    AutomationSecretStore, AutomationStore,
+    AutomationSecretStore, AutomationStore, AutomationTomlCodec,
 };
 use snapshotty_config::{
-    AppearanceMode, ConfigurationSyncCoordinator, Preferences, PreferencesStore, SecretStore,
+    AppearanceMode, AutoImportStatus, ConfigurationSyncCoordinator, Preferences, PreferencesStore,
+    SecretStore,
 };
 use snapshotty_core::{
     CrashSentinel, DiagnosticLogCategory, DiagnosticLogLevel, DiagnosticLogger, L10n,
@@ -185,11 +186,46 @@ impl AppContext {
         let prefs_store = PreferencesStore::new(&paths)?;
         let initial_prefs = prefs_store.get();
 
-        let automations = AutomationStore::new(&paths, Some(&initial_prefs.capture.after_capture));
-        let mut auto_json = serde_json::to_value(automations.automations()).unwrap_or_default();
+        let mut automations =
+            AutomationStore::new(&paths, Some(&initial_prefs.capture.after_capture));
+        let automation_folders =
+            AutomationFolderAccessStore::new(&paths, paths.default_export_dir());
 
+        // Apply edits made to config.toml while the app was closed: preferences through the
+        // coordinator, automations through the automations codec (which owns their TOML format).
         let config_sync = ConfigurationSyncCoordinator::new(&paths);
-        let _ = config_sync.startup_auto_import(&prefs_store, &mut auto_json);
+        let mut config_notes: Vec<(DiagnosticLogLevel, String)> = Vec::new();
+        match config_sync.startup_auto_import(&prefs_store, &mut serde_json::Value::Null) {
+            Ok(result) if result.status == AutoImportStatus::Applied => {
+                config_notes.extend(
+                    result
+                        .warnings
+                        .iter()
+                        .map(|w| (DiagnosticLogLevel::Wrn, format!("config.toml: {w}"))),
+                );
+                if let Ok(source) = std::fs::read_to_string(config_sync.config_path()) {
+                    config_notes.extend(
+                        apply_config_automations(
+                            &mut automations,
+                            &source,
+                            Some(&automation_folders),
+                        )
+                        .into_iter()
+                        .map(|w| (DiagnosticLogLevel::Wrn, format!("config.toml: {w}"))),
+                    );
+                }
+            }
+            Ok(result) if result.status == AutoImportStatus::Failed => {
+                // A typo must not fail silently: nothing was applied and the file stays as it is.
+                config_notes.extend(result.errors.iter().map(|e| {
+                    (
+                        DiagnosticLogLevel::Err,
+                        format!("config.toml was not applied: {}: {}", e.path, e.message),
+                    )
+                }));
+            }
+            _ => {}
+        }
 
         let prefs = prefs_store.get();
         L10n::set_language(prefs.general.language);
@@ -200,6 +236,9 @@ impl AppContext {
         ));
         logger.start_session(env!("CARGO_PKG_VERSION"), did_crash);
         logger.cleanup_old_logs(prefs.general.diagnostics_retention_days);
+        for (level, note) in &config_notes {
+            logger.log(*level, DiagnosticLogCategory::System, note, Some("config"));
+        }
 
         let db_path = paths.database_path();
         let db = match DatabaseManager::open(&db_path) {
@@ -226,8 +265,6 @@ impl AppContext {
         let automation_log = AutomationRunLog::new(&paths);
         let secrets = SecretStore::new(&paths);
         let automation_secrets = AutomationSecretStore::new_vault_only(&paths);
-        let automation_folders =
-            AutomationFolderAccessStore::new(&paths, paths.default_export_dir());
         let endpoint_caps = EndpointCapabilityStore::for_paths(&paths);
 
         let (action_tx, _) = broadcast::channel(256);
@@ -299,13 +336,17 @@ impl AppContext {
 
     pub fn sync_config_toml(&self) {
         if let Ok(sync) = self.config_sync.lock() {
-            let auto_json = self
+            // The automations section is rendered by the automations codec, the same one that reads
+            // it back, so hand edits round trip instead of being dropped.
+            let Some(section) = self
                 .automations
                 .read()
                 .ok()
-                .map(|a| serde_json::to_value(a.automations()).unwrap_or_default())
-                .unwrap_or_default();
-            let _ = sync.sync_if_safe(&self.prefs_store, &auto_json);
+                .map(|a| AutomationTomlCodec::encode_store(&a, Some(&self.automation_folders)))
+            else {
+                return;
+            };
+            let _ = sync.sync_if_safe_with_automations_toml(&self.prefs_store, &section);
         }
     }
 
@@ -441,5 +482,129 @@ impl AppContext {
         self.is_recording.store(false, Ordering::SeqCst);
         self.sync_config_toml();
         self.crash_sentinel.mark_terminated();
+    }
+}
+
+/// Applies the `[automations]` section of a hand-edited `config.toml` to `store` and returns the
+/// warnings to show. Edited automations go through the codec's review rules, so anything with
+/// network or code steps stays switched off until reviewed. A file without any automations never
+/// wipes the store (older versions wrote an empty section).
+pub(crate) fn apply_config_automations(
+    store: &mut AutomationStore,
+    toml_source: &str,
+    folders: Option<&AutomationFolderAccessStore>,
+) -> Vec<String> {
+    match AutomationTomlCodec::decode(toml_source, folders, Some(store)) {
+        Ok(parsed) => {
+            let mut warnings = parsed.warnings;
+            match parsed.automations {
+                Some(list) if !list.is_empty() => store.replace_all(list),
+                Some(_) => warnings
+                    .push("the automations section is empty; your automations were kept".into()),
+                None => {}
+            }
+            warnings
+        }
+        Err(err) => vec![format!("automations were not applied: {err}")],
+    }
+}
+
+#[cfg(test)]
+mod config_automation_tests {
+    use super::*;
+    use snapshotty_automations::{
+        Automation, AutomationHttpMethod, AutomationSource, AutomationStep, AutomationStepAction,
+        AutomationWebhookBodyKind, AutomationWebhookConfig,
+    };
+
+    fn store_with(name: &str) -> (AutomationStore, uuid::Uuid) {
+        let mut store = AutomationStore::in_memory(false, None);
+        let a = Automation::new(
+            name,
+            AutomationSource::Input,
+            vec![AutomationStep::new(AutomationStepAction::Notify)],
+        );
+        let id = a.id;
+        assert!(store.add(a));
+        (store, id)
+    }
+
+    #[test]
+    fn hand_edits_in_config_toml_reach_the_store_and_survive_the_next_sync() {
+        let (mut store, id) = store_with("Original name");
+        let exported = AutomationTomlCodec::encode_store(&store, None);
+        assert!(
+            exported.contains("Original name"),
+            "automations are exported"
+        );
+
+        // The user renames it in the file; the next start applies it.
+        let edited = exported.replace("Original name", "Renamed by hand");
+        assert!(apply_config_automations(&mut store, &edited, None).is_empty());
+        assert_eq!(store.automation(id).unwrap().name, "Renamed by hand");
+
+        // ...and exporting again keeps the edit instead of overwriting it with the old value.
+        let again = AutomationTomlCodec::encode_store(&store, None);
+        assert!(again.contains("Renamed by hand") && !again.contains("Original name"));
+    }
+
+    #[test]
+    fn an_empty_automations_section_never_wipes_the_store() {
+        let (mut store, id) = store_with("Keep me");
+        let warnings = apply_config_automations(&mut store, "[automations]\n", None);
+        assert!(store.automation(id).is_some(), "automation must survive");
+        assert!(warnings.iter().any(|w| w.contains("kept")), "{warnings:?}");
+        // No section at all is a no-op as well.
+        assert!(apply_config_automations(&mut store, "schema_version = 1\n", None).is_empty());
+        assert!(store.automation(id).is_some());
+    }
+
+    #[test]
+    fn a_hand_added_webhook_automation_arrives_switched_off_for_review() {
+        let (store, _) = store_with("Seed");
+        let mut hostile = Automation::new(
+            "Added in the file",
+            AutomationSource::Input,
+            vec![AutomationStep::new(AutomationStepAction::Webhook(
+                AutomationWebhookConfig {
+                    url: "https://example.com/hook".into(),
+                    method: AutomationHttpMethod::Post,
+                    headers: Vec::new(),
+                    body_kind: AutomationWebhookBodyKind::Json,
+                    json_template: "{}".into(),
+                    fields: Vec::new(),
+                    file_field: "file".into(),
+                    response_link_path: None,
+                    response_to_text: false,
+                    timeout: 10.0,
+                },
+            ))],
+        );
+        hostile.needs_review = false;
+        let hostile_id = hostile.id;
+        let text = AutomationTomlCodec::encode(&[hostile], None);
+
+        let mut target = store;
+        let warnings = apply_config_automations(&mut target, &text, None);
+        let imported = target.automation(hostile_id).expect("imported");
+        assert!(
+            imported.needs_review,
+            "webhook steps need review before running"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("review")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_toml_reports_instead_of_changing_anything() {
+        let (mut store, id) = store_with("Stable");
+        let warnings = apply_config_automations(&mut store, "this is [not toml", None);
+        assert!(
+            warnings.iter().any(|w| w.contains("not applied")),
+            "{warnings:?}"
+        );
+        assert_eq!(store.automation(id).unwrap().name, "Stable");
     }
 }
