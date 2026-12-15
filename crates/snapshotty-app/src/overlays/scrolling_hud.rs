@@ -184,6 +184,7 @@ impl ScrollingCaptureHud {
             );
             return;
         }
+        self.coord.abandon_automation_capture();
         self.coord
             .show_toast("Scrolling capture cancelled", None, false);
     }

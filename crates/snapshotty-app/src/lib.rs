@@ -1,6 +1,8 @@
 pub mod ai_describe;
 pub mod annotate_ui;
+pub mod automation_capture;
 pub mod backend;
+pub mod blocking_dialog;
 pub mod design_system;
 pub mod history;
 pub mod ipc;

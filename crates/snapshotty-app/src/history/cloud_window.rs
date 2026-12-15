@@ -126,12 +126,31 @@ pub fn upload_file_with_configured_provider(
     ctx: &AppContext,
     path: &Path,
 ) -> Result<CloudUploadResult> {
+    upload_file_with_cloud_prefs(ctx, path, &ctx.prefs().cloud)
+}
+
+/// Uploads with one specific Custom HTTP uploader instead of the provider chosen in Settings.
+/// Fails when that uploader no longer exists (it never falls back to another destination).
+pub fn upload_file_to_custom_uploader(
+    ctx: &AppContext,
+    path: &Path,
+    uploader_id: Uuid,
+) -> Result<CloudUploadResult> {
+    let mut cloud_prefs = ctx.prefs().cloud.clone();
+    cloud_prefs.provider = snapshotty_config::CloudProviderType::CustomHttp;
+    cloud_prefs.custom_uploader_id = Some(uploader_id);
+    upload_file_with_cloud_prefs(ctx, path, &cloud_prefs)
+}
+
+fn upload_file_with_cloud_prefs(
+    ctx: &AppContext,
+    path: &Path,
+    cloud_prefs: &snapshotty_config::CloudPreferences,
+) -> Result<CloudUploadResult> {
     if !path.exists() {
         return Err(anyhow!("File does not exist: {}", path.display()));
     }
 
-    let prefs = ctx.prefs();
-    let cloud_prefs = &prefs.cloud;
     let expire_time = map_config_expire_time(cloud_prefs.expire_time);
     let provider = build_configured_cloud_provider(ctx, cloud_prefs)?;
     let db_provider = map_config_provider_to_db(cloud_prefs.provider);

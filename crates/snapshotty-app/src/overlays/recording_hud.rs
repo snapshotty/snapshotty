@@ -312,6 +312,15 @@ impl RecordingHud {
             .is_some_and(|w| w.is_visible())
     }
 
+    /// Closes the pre-recording toolbar because the user backed out: an automation that was waiting
+    /// for this recording is cancelled.
+    pub fn cancel_pre_toolbar(&self) {
+        self.dismiss_pre_toolbar();
+        if let Some(coord) = self.coord.upgrade() {
+            coord.abandon_automation_capture();
+        }
+    }
+
     pub fn dismiss_pre_toolbar(&self) {
         if let Some(w) = self.pre_window.borrow_mut().take() {
             w.close();
@@ -670,13 +679,13 @@ impl RecordingHud {
         });
 
         let this_cancel = self.clone();
-        cancel_btn.connect_clicked(move |_| this_cancel.dismiss_pre_toolbar());
+        cancel_btn.connect_clicked(move |_| this_cancel.cancel_pre_toolbar());
 
         let key_ctl = gtk4::EventControllerKey::new();
         let this_esc = self.clone();
         key_ctl.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
-                this_esc.dismiss_pre_toolbar();
+                this_esc.cancel_pre_toolbar();
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -702,6 +711,7 @@ impl RecordingHud {
                 Ok(_) => this.show_live_toolbar(),
                 Err(err) => {
                     if let Some(c) = this.coord.upgrade() {
+                        c.abandon_automation_capture();
                         c.show_toast("Could not start recording", Some(&err.to_string()), true);
                     }
                 }

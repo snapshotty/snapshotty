@@ -538,6 +538,19 @@ impl AutomationStore {
         store
     }
 
+    /// Detached read-only copy for running automations without holding the live store's lock.
+    /// It never persists and has no change callbacks.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            automations: self.automations.clone(),
+            system_automations: self.system_automations.clone(),
+            undecodable_entries: Vec::new(),
+            seeded: true,
+            data_dir: None,
+            on_system_default_changed: None,
+        }
+    }
+
     pub fn set_on_system_default_changed<F>(&mut self, callback: F)
     where
         F: Fn(AfterCaptureType, AfterCaptureActions) + Send + Sync + 'static,

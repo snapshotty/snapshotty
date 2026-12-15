@@ -1,8 +1,10 @@
 //! Bridges `snapshotty_automations::AutomationRunner` & M7 Event Monitors into live desktop
 //! capture, recording, clipboard, cloud, translation, canvas preset, and AI services.
 
+use crate::automation_capture::PendingAutomationCapture;
 use crate::backend::{DisplayBackend, ScreenRecordingManager, SystemClipboard};
-use crate::history::upload_file_with_configured_provider;
+use crate::blocking_dialog::choose_blocking;
+use crate::history::{upload_file_to_custom_uploader, upload_file_with_configured_provider};
 use crate::state::{AppAction, AppContext, RecordingStartMode};
 use image::DynamicImage;
 use snapshotty_agent::AgentProviderSelection;
@@ -12,11 +14,11 @@ use snapshotty_automations::{
     AutomationCaptureMode, AutomationCaptureSpec, AutomationCaptureStarter,
     AutomationEventDispatcher, AutomationEventMonitor, AutomationFileKind, AutomationFolderRef,
     AutomationFolderWatcher, AutomationFolderWatcherTiming, AutomationInput, AutomationInvocation,
-    AutomationLaunchOutcome, AutomationLauncher, AutomationNotificationContext,
-    AutomationOcrConfig, AutomationPickerChoice, AutomationRef, AutomationRunEnvironment,
-    AutomationRunRecord, AutomationRunUpdate, AutomationRunner, AutomationSource,
-    AutomationStepError, AutomationUploadDestination, OptimizeImageFormat, OptimizeSettings,
-    PostCaptureRouting,
+    AutomationLaunchOutcome, AutomationLaunchStart, AutomationLauncher,
+    AutomationNotificationContext, AutomationOcrConfig, AutomationPickerChoice, AutomationRef,
+    AutomationRunEnvironment, AutomationRunRecord, AutomationRunUpdate, AutomationRunner,
+    AutomationSource, AutomationStepError, AutomationUploadDestination, OptimizeImageFormat,
+    OptimizeSettings, PostCaptureRouting,
 };
 use snapshotty_cloud::CloudUploadResult;
 use snapshotty_config::{CustomOcrModel, ImageFormatOption};
@@ -33,7 +35,7 @@ use snapshotty_proto::{
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -42,6 +44,8 @@ pub struct AppAutomationBridge {
     pub display: Arc<DisplayBackend>,
     pub recorder: Arc<ScreenRecordingManager>,
     pub interactive: bool,
+    /// Runner whose runs this bridge starts captures for; set once the runner exists.
+    runner: OnceLock<Weak<AutomationRunner>>,
 }
 
 impl AppAutomationBridge {
@@ -56,7 +60,13 @@ impl AppAutomationBridge {
             display,
             recorder,
             interactive,
+            runner: OnceLock::new(),
         }
+    }
+
+    /// Tells the bridge which runner owns the pending runs it starts captures for.
+    pub fn attach_runner(&self, runner: &Arc<AutomationRunner>) {
+        let _ = self.runner.set(Arc::downgrade(runner));
     }
 
     fn lookup_endpoint_secret(&self, model: &CustomOcrModel) -> Option<String> {
@@ -84,7 +94,18 @@ impl AutomationCaptureStarter for AppAutomationBridge {
         }
     }
 
-    fn start_automation_capture(&self, spec: AutomationCaptureSpec, _routing: PostCaptureRouting) {
+    fn start_automation_capture(&self, spec: AutomationCaptureSpec, routing: PostCaptureRouting) {
+        // Hand the run to the capture flow before the capture starts: it completes the run with the
+        // captured file, or abandons it when the capture is cancelled.
+        let Some(runner) = self.runner.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        self.ctx.automation_capture.set(PendingAutomationCapture {
+            runner,
+            routing,
+            save_to_export: spec.save_to_export_directory,
+            is_recording: spec.mode.is_recording(),
+        });
         match spec.mode {
             AutomationCaptureMode::Area => self.ctx.dispatch(AppAction::CaptureArea {
                 initial_window_mode: false,
@@ -153,10 +174,18 @@ impl AutomationRunEnvironment for AppAutomationBridge {
     fn upload(
         &self,
         path: &Path,
-        _destination: AutomationUploadDestination,
+        destination: AutomationUploadDestination,
     ) -> Result<CloudUploadResult, AutomationStepError> {
-        upload_file_with_configured_provider(&self.ctx, path)
-            .map_err(|e| AutomationStepError::Failed(e.to_string()))
+        // The step names its destination: never send the file somewhere else.
+        match destination {
+            AutomationUploadDestination::Default => {
+                upload_file_with_configured_provider(&self.ctx, path)
+            }
+            AutomationUploadDestination::CustomUploader(id) => {
+                upload_file_to_custom_uploader(&self.ctx, path, id)
+            }
+        }
+        .map_err(|e| AutomationStepError::Failed(e.to_string()))
     }
 
     fn show_quick_access(
@@ -447,11 +476,24 @@ impl AutomationRunEnvironment for AppAutomationBridge {
 
     fn pick(
         &self,
-        _title: &str,
+        title: &str,
         _thumbnail: Option<&Path>,
         choices: &[AutomationPickerChoice],
     ) -> Option<AutomationPickerChoice> {
-        choices.first().cloned()
+        // "Ask" needs a person. Runs from links, scripts and event triggers have nobody to ask and
+        // must not silently pick for them: they cancel instead.
+        if !self.interactive {
+            return None;
+        }
+        let labels: Vec<String> = choices.iter().map(|c| c.title.clone()).collect();
+        let picked = choose_blocking(
+            title,
+            "Choose how to continue this automation.",
+            &labels,
+            "Cancel",
+            Duration::from_secs(300),
+        )?;
+        choices.get(picked).cloned()
     }
 }
 
@@ -535,6 +577,8 @@ pub fn execute_automation_sync(
             }),
     );
 
+    env.attach_runner(&runner);
+
     let launcher = AutomationLauncher::new(runner)
         .with_capture_starter(env)
         .with_url_scheme_enabled({
@@ -566,17 +610,23 @@ pub fn execute_automation_sync(
             }
         });
 
+    // Work on a detached copy: holding the live store's read lock for the length of a run (or while
+    // waiting for a capture) would block every writer, including the Settings UI on the main thread.
     let store = ctx
         .automations
         .read()
-        .map_err(|_| CliError::new(CliErrorCode::Internal, "Automations store lock poisoned"))?;
+        .map_err(|_| CliError::new(CliErrorCode::Internal, "Automations store lock poisoned"))?
+        .snapshot();
     let input = (!files.is_empty()).then(|| AutomationInput::new(files, false));
-    let outcome = launcher.launch(
+    let outcome = match launcher.launch_deferred(
         &store,
         AutomationRef::parse(ref_str),
         invocation,
         input.as_ref(),
-    );
+    ) {
+        AutomationLaunchStart::Ready(outcome) => outcome,
+        AutomationLaunchStart::Pending(pending) => pending.wait(),
+    };
 
     match outcome {
         AutomationLaunchOutcome::Finished(report) => Ok(CliAutomationRunResult {

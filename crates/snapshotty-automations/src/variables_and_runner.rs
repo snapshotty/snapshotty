@@ -4394,6 +4394,8 @@ impl AutomationLauncher {
         None
     }
 
+    /// Launches and, for capture-sourced automations, waits for the capture flow to complete or
+    /// abandon the run. Prefer [`Self::launch_deferred`] when the caller holds locks.
     pub fn launch(
         &self,
         store: &AutomationStore,
@@ -4401,47 +4403,70 @@ impl AutomationLauncher {
         invocation: AutomationInvocation,
         input: Option<&AutomationInput>,
     ) -> AutomationLaunchOutcome {
+        match self.launch_deferred(store, reference, invocation, input) {
+            AutomationLaunchStart::Ready(outcome) => outcome,
+            AutomationLaunchStart::Pending(pending) => pending.wait(),
+        }
+    }
+
+    /// Like [`Self::launch`], but a capture-sourced automation returns as soon as its capture was
+    /// started so the caller can release the store (and any other lock) before waiting.
+    pub fn launch_deferred(
+        &self,
+        store: &AutomationStore,
+        reference: impl Into<AutomationRef>,
+        invocation: AutomationInvocation,
+        input: Option<&AutomationInput>,
+    ) -> AutomationLaunchStart {
+        use AutomationLaunchStart::Ready;
         let automation = match store.resolve_ref(&reference.into()) {
             Ok(a) => a.clone(),
-            Err(rej) => return AutomationLaunchOutcome::Rejected(rej),
+            Err(rej) => return Ready(AutomationLaunchOutcome::Rejected(rej)),
         };
 
         if let Some(rej) = self.gate(store, &automation, invocation, input) {
-            return AutomationLaunchOutcome::Rejected(rej);
+            return Ready(AutomationLaunchOutcome::Rejected(rej));
         }
 
         if let Some(inp) = input
             && !inp.files.is_empty()
         {
-            return match self.runner.run_input(&automation, inp, invocation) {
+            return Ready(match self.runner.run_input(&automation, inp, invocation) {
                 Some(res) => AutomationLaunchOutcome::Finished(res.report()),
                 None => AutomationLaunchOutcome::Cancelled,
-            };
+            });
         }
 
         if automation.source == AutomationSource::ClipboardImage {
             let Some(clip_file) = (self.read_clipboard_image)() else {
-                return AutomationLaunchOutcome::Rejected(
+                return Ready(AutomationLaunchOutcome::Rejected(
                     AutomationLaunchRejection::ClipboardEmpty,
-                );
+                ));
             };
             let clip_input = AutomationInput::new(vec![clip_file], false);
-            return match self.runner.run_input(&automation, &clip_input, invocation) {
-                Some(res) => AutomationLaunchOutcome::Finished(res.report()),
-                None => AutomationLaunchOutcome::Cancelled,
-            };
+            return Ready(
+                match self.runner.run_input(&automation, &clip_input, invocation) {
+                    Some(res) => AutomationLaunchOutcome::Finished(res.report()),
+                    None => AutomationLaunchOutcome::Cancelled,
+                },
+            );
         }
 
         let Some(spec) = automation.capture_spec() else {
-            return AutomationLaunchOutcome::Rejected(AutomationLaunchRejection::NeedsFile);
+            return Ready(AutomationLaunchOutcome::Rejected(
+                AutomationLaunchRejection::NeedsFile,
+            ));
         };
         let Some(starter) = &self.capture_starter else {
-            return AutomationLaunchOutcome::Rejected(AutomationLaunchRejection::CaptureInProgress);
+            return Ready(AutomationLaunchOutcome::Rejected(
+                AutomationLaunchRejection::CaptureInProgress,
+            ));
         };
         if let Some(blocker) = starter.automation_capture_blocker() {
-            return AutomationLaunchOutcome::Rejected(blocker);
+            return Ready(AutomationLaunchOutcome::Rejected(blocker));
         }
 
+        let is_recording = spec.mode.is_recording();
         let (tx, rx) = std::sync::mpsc::channel();
         let routing = self.runner.begin(
             automation,
@@ -4451,7 +4476,61 @@ impl AutomationLauncher {
             })),
         );
         starter.start_automation_capture(spec, routing);
-        rx.recv().unwrap_or(AutomationLaunchOutcome::Cancelled)
+        AutomationLaunchStart::Pending(PendingAutomationLaunch {
+            rx,
+            runner: Arc::clone(&self.runner),
+            routing,
+            is_recording,
+        })
+    }
+}
+
+/// Result of [`AutomationLauncher::launch_deferred`].
+pub enum AutomationLaunchStart {
+    /// Rejected, cancelled, or already finished (input and clipboard runs).
+    Ready(AutomationLaunchOutcome),
+    /// A capture was started; the run ends when the capture flow completes or abandons it.
+    Pending(PendingAutomationLaunch),
+}
+
+/// A capture-sourced run waiting for its capture to finish.
+pub struct PendingAutomationLaunch {
+    rx: std::sync::mpsc::Receiver<AutomationLaunchOutcome>,
+    runner: Arc<AutomationRunner>,
+    routing: PostCaptureRouting,
+    is_recording: bool,
+}
+
+impl PendingAutomationLaunch {
+    /// Routing handle the capture flow must pass to `complete` / `abandon`.
+    pub fn routing(&self) -> PostCaptureRouting {
+        self.routing
+    }
+
+    /// Waits for the run to finish. Screenshot captures give up after the pending-run lifetime
+    /// (the run is abandoned so nothing waits forever); recordings may legitimately take longer
+    /// and wait until they end.
+    pub fn wait(self) -> AutomationLaunchOutcome {
+        if self.is_recording {
+            self.rx.recv().unwrap_or(AutomationLaunchOutcome::Cancelled)
+        } else {
+            let lifetime = u64::try_from(AutomationRunner::PENDING_LIFETIME_SECS).unwrap_or(1800);
+            self.wait_timeout(Duration::from_secs(lifetime + 5))
+        }
+    }
+
+    /// Waits at most `timeout`, then abandons the run and reports it as cancelled.
+    pub fn wait_timeout(self, timeout: Duration) -> AutomationLaunchOutcome {
+        match self.rx.recv_timeout(timeout) {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.runner.abandon(self.routing);
+                AutomationLaunchOutcome::Cancelled
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                AutomationLaunchOutcome::Cancelled
+            }
+        }
     }
 }
 

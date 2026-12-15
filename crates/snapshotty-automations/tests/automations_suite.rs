@@ -2086,3 +2086,138 @@ fn m7_event_triggers_origin_loop_guard_folder_settle_clipboard_and_circuit_break
     assert!(!dispatcher.is_paused(burst_id));
     assert_eq!(active_after_edit.len(), 1);
 }
+
+// =============================================================================
+// Capture-sourced launches must never block the caller forever (audit F-038)
+// =============================================================================
+
+/// Capture starter that only remembers the routing it was given, like the app until the capture
+/// flow reports back.
+#[derive(Default)]
+struct RoutingCapture {
+    routing: Mutex<Option<PostCaptureRouting>>,
+}
+
+impl AutomationCaptureStarter for RoutingCapture {
+    fn automation_capture_blocker(&self) -> Option<AutomationLaunchRejection> {
+        None
+    }
+
+    fn start_automation_capture(&self, _spec: AutomationCaptureSpec, routing: PostCaptureRouting) {
+        *self.routing.lock().unwrap() = Some(routing);
+    }
+}
+
+fn capture_launch_fixture() -> (
+    TempDir,
+    Arc<AutomationRunner>,
+    Arc<RoutingCapture>,
+    AutomationStore,
+    Uuid,
+) {
+    let tmp = TempDir::new().unwrap();
+    let paths = make_test_paths(&tmp);
+    let env = Arc::new(RecordingEnvironment::new(Arc::new(
+        AutomationRunLog::in_memory(),
+    )));
+    let runner = Arc::new(AutomationRunner::new(paths, env));
+    let starter = Arc::new(RoutingCapture::default());
+    let mut store = AutomationStore::in_memory(false, None);
+    let mut a = new_blank("Capture then notify");
+    a.steps = vec![AutomationStep::new(AutomationStepAction::Notify)];
+    a.triggers = vec![AutomationTrigger::MenuBar];
+    let id = a.id;
+    assert!(store.add(a));
+    (tmp, runner, starter, store, id)
+}
+
+#[test]
+fn capture_sourced_launch_is_deferred_and_completes_when_the_capture_finishes() {
+    let (tmp, runner, starter, store, id) = capture_launch_fixture();
+    let launcher = AutomationLauncher::new(Arc::clone(&runner))
+        .with_capture_starter(Arc::clone(&starter) as Arc<dyn AutomationCaptureStarter>);
+
+    let AutomationLaunchStart::Pending(pending) = launcher.launch_deferred(
+        &store,
+        AutomationRef::Id(id),
+        AutomationInvocation::MenuBar,
+        None,
+    ) else {
+        panic!("a capture-sourced automation must be pending");
+    };
+    // The caller regained control without waiting, so it can drop locks before waiting.
+    let routing = starter
+        .routing
+        .lock()
+        .unwrap()
+        .expect("capture was started");
+    assert_eq!(routing, pending.routing());
+
+    let shot = tmp.path().join("shot.png");
+    write_sample_png(&shot, 8, 8);
+    let PostCaptureRouting::Automation { run_id } = routing else {
+        panic!("expected automation routing");
+    };
+    let waiter = std::thread::spawn(move || pending.wait_timeout(Duration::from_secs(10)));
+    assert!(runner.complete(run_id, &[shot]).is_some());
+    assert!(matches!(
+        waiter.join().unwrap(),
+        AutomationLaunchOutcome::Finished(_)
+    ));
+}
+
+#[test]
+fn abandoning_or_timing_out_a_pending_capture_cancels_instead_of_hanging() {
+    let (_tmp, runner, starter, store, id) = capture_launch_fixture();
+    let launcher = AutomationLauncher::new(Arc::clone(&runner))
+        .with_capture_starter(Arc::clone(&starter) as Arc<dyn AutomationCaptureStarter>);
+
+    // Abandoned by the capture flow (user pressed Escape).
+    let AutomationLaunchStart::Pending(pending) = launcher.launch_deferred(
+        &store,
+        AutomationRef::Id(id),
+        AutomationInvocation::MenuBar,
+        None,
+    ) else {
+        panic!("pending expected");
+    };
+    let routing = pending.routing();
+    let waiter = std::thread::spawn(move || pending.wait_timeout(Duration::from_secs(10)));
+    runner.abandon(routing);
+    assert_eq!(waiter.join().unwrap(), AutomationLaunchOutcome::Cancelled);
+
+    // Nobody ever reports back: the safety net gives up and frees the pending run.
+    let AutomationLaunchStart::Pending(pending) = launcher.launch_deferred(
+        &store,
+        AutomationRef::Id(id),
+        AutomationInvocation::MenuBar,
+        None,
+    ) else {
+        panic!("pending expected");
+    };
+    let routing = pending.routing();
+    assert!(runner.pending_automation(routing).is_some());
+    let started = Instant::now();
+    assert_eq!(
+        pending.wait_timeout(Duration::from_millis(150)),
+        AutomationLaunchOutcome::Cancelled
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(
+        runner.pending_automation(routing).is_none(),
+        "a timed-out run must not stay pending"
+    );
+}
+
+#[test]
+fn store_snapshot_is_detached_from_later_changes() {
+    let mut store = AutomationStore::in_memory(false, None);
+    let a = new_blank("Original");
+    let id = a.id;
+    assert!(store.add(a));
+    let snapshot = store.snapshot();
+    store.delete(id);
+    assert!(store.automation(id).is_none());
+    assert!(snapshot.automation(id).is_some());
+    assert_eq!(snapshot.automations().len(), 1);
+}

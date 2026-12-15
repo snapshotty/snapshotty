@@ -533,6 +533,15 @@ impl ScreenRecordingManager {
     }
 
     pub fn stop(&self, expected_id: Option<&str>) -> Result<CompletedRecording> {
+        let res = self.stop_inner(expected_id);
+        if res.is_err() {
+            // The recording did not produce a file: an automation waiting for it must not wait on.
+            self.ctx.automation_capture.abandon_recording();
+        }
+        res
+    }
+
+    fn stop_inner(&self, expected_id: Option<&str>) -> Result<CompletedRecording> {
         let mut active = {
             let mut guard = self
                 .session
@@ -729,6 +738,11 @@ impl ScreenRecordingManager {
             None
         };
 
+        let automation = if active.req.is_cli_session {
+            None
+        } else {
+            self.ctx.automation_capture.take_for(true)
+        };
         if !active.req.is_cli_session {
             let hist_type = if is_gif {
                 CaptureHistoryType::Gif
@@ -749,21 +763,46 @@ impl ScreenRecordingManager {
                     Some(&self.ctx.history_store),
                 );
             }
-            self.ctx.play_sound("complete");
-            self.ctx.dispatch(AppAction::PostCaptureCompleted {
-                path: dest_path.clone(),
-                is_video: !is_gif,
-                is_gif,
-                pin_to_screen: false,
-                skip_quick_access: !prefs.capture.after_capture.recording.quick_access
-                    || prefs.capture.after_capture.recording.open_annotate,
-            });
-            if prefs.capture.after_capture.recording.open_annotate && !is_gif {
-                self.ctx.dispatch(AppAction::OpenVideoEditor {
-                    path: Some(dest_path.clone()),
-                    quick_access_id: None,
+            if let Some(pending) = automation {
+                // An automation started this recording: its steps decide what happens to the file.
+                self.ctx.play_sound("complete");
+                if let snapshotty_automations::PostCaptureRouting::Automation { run_id } =
+                    pending.routing
+                {
+                    let failure = pending
+                        .runner
+                        .complete(run_id, std::slice::from_ref(&dest_path))
+                        .map(|res| res.report())
+                        .filter(|report| report.is_error);
+                    if let Some(report) = failure {
+                        self.ctx.dispatch(AppAction::ShowToast {
+                            title: "Automation stopped".into(),
+                            body: Some(report.message),
+                            is_error: true,
+                        });
+                    }
+                } else {
+                    pending.abandon();
+                }
+            } else {
+                self.ctx.play_sound("complete");
+                self.ctx.dispatch(AppAction::PostCaptureCompleted {
+                    path: dest_path.clone(),
+                    is_video: !is_gif,
+                    is_gif,
+                    pin_to_screen: false,
+                    skip_quick_access: !prefs.capture.after_capture.recording.quick_access
+                        || prefs.capture.after_capture.recording.open_annotate,
                 });
+                if prefs.capture.after_capture.recording.open_annotate && !is_gif {
+                    self.ctx.dispatch(AppAction::OpenVideoEditor {
+                        path: Some(dest_path.clone()),
+                        quick_access_id: None,
+                    });
+                }
             }
+        } else if let Some(pending) = automation {
+            pending.abandon();
         }
 
         Ok(CompletedRecording {
@@ -780,6 +819,8 @@ impl ScreenRecordingManager {
     }
 
     pub fn cancel_and_delete(&self) -> Result<()> {
+        // Discarding the footage cancels an automation that was waiting for it.
+        self.ctx.automation_capture.abandon_recording();
         let mut active = {
             let mut guard = self
                 .session
@@ -822,8 +863,18 @@ impl ScreenRecordingManager {
                 .map(|s| s.req.clone())
                 .ok_or_else(|| anyhow!("No active recording to restart"))?
         };
+        // A restart is still the same recording for an automation waiting on it.
+        let automation = self.ctx.automation_capture.take_for(true);
         self.cancel_and_delete()?;
-        self.start_recording(req)
+        let started = self.start_recording(req);
+        if let Some(pending) = automation {
+            if started.is_ok() {
+                self.ctx.automation_capture.restore(pending);
+            } else {
+                pending.abandon();
+            }
+        }
+        started
     }
 
     fn finish_backend(&self, backend: Option<CaptureBackendHandle>, discard: bool) -> Result<()> {

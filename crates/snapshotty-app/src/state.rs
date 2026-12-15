@@ -148,6 +148,8 @@ pub struct AppContext {
     pub canvas_presets: CanvasPresetStore,
     pub video_sessions: VideoEditorSessionStore,
     pub automations: RwLock<AutomationStore>,
+    /// Capture started by an automation run that is waiting for the capture flow to finish it.
+    pub automation_capture: crate::automation_capture::AutomationCaptureSlot,
     pub automation_log: AutomationRunLog,
     pub file_origins: Arc<AutomationFileOriginTracker>,
     pub agent_bridge: Arc<AgentBridge>,
@@ -252,6 +254,7 @@ impl AppContext {
             canvas_presets,
             video_sessions,
             automations: RwLock::new(automations),
+            automation_capture: Default::default(),
             automation_log,
             file_origins: Arc::new(AutomationFileOriginTracker::default()),
             agent_bridge: Arc::new(AgentBridge::new()),

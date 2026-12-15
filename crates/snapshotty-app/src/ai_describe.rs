@@ -5,15 +5,14 @@
 //! "attach image payload" preference, asks the user for consent (on the GTK main thread), and
 //! persists a grant only after the user actually accepted.
 
+use crate::blocking_dialog::choose_blocking;
 use crate::state::AppContext;
-use gtk4::glib;
 use image::RgbaImage;
 use snapshotty_agent::{
     AgentProviderResolver, AgentProviderSelection, AgentRemoteConsent, AiDescribeError,
     AiDescribeRunner, ConsentPromptCopy,
 };
 use snapshotty_config::AnnotatePreferences;
-use std::sync::mpsc;
 use std::time::Duration;
 
 /// How long a consent prompt may stay open before it counts as declined.
@@ -38,39 +37,18 @@ pub fn describe_error_message(err: &AiDescribeError) -> String {
     }
 }
 
-/// Shows `copy` in a modal dialog and reports the answer through `answer`. Main thread only.
-fn present_consent_dialog(copy: &ConsentPromptCopy, answer: impl FnOnce(bool) + 'static) {
-    let dialog = gtk4::AlertDialog::builder()
-        .modal(true)
-        .message(copy.title.as_str())
-        .detail(copy.message.as_str())
-        .buttons(["Don't Send", "Allow"])
-        .cancel_button(0)
-        .default_button(0)
-        .build();
-    dialog.choose(
-        gtk4::Window::NONE,
-        gtk4::gio::Cancellable::NONE,
-        move |res| answer(matches!(res, Ok(1))),
-    );
-}
-
 /// Asks for consent from a worker thread: the dialog is shown on the main loop and the worker waits
 /// for the answer. Declines when nobody answers in time or when called on the main thread itself
 /// (which would deadlock).
 pub fn ask_consent_blocking(copy: &ConsentPromptCopy) -> bool {
-    let context = glib::MainContext::default();
-    if context.is_owner() {
-        return false;
-    }
-    let (tx, rx) = mpsc::channel();
-    let copy = copy.clone();
-    context.invoke(move || {
-        present_consent_dialog(&copy, move |ok| {
-            let _ = tx.send(ok);
-        });
-    });
-    rx.recv_timeout(CONSENT_TIMEOUT).unwrap_or(false)
+    choose_blocking(
+        &copy.title,
+        &copy.message,
+        &["Allow".to_string()],
+        "Don't Send",
+        CONSENT_TIMEOUT,
+    )
+    .is_some()
 }
 
 /// Describes `image` with the provider chosen by `selection`.
@@ -166,7 +144,7 @@ mod tests {
     fn consent_prompt_on_the_main_thread_declines_instead_of_deadlocking() {
         // Never initialised as a GTK main loop owner here, but the default context is owned by the
         // test thread that acquires it; the guard must refuse rather than block.
-        let owner = glib::MainContext::default();
+        let owner = gtk4::glib::MainContext::default();
         let guard = owner.acquire().ok();
         let copy = ConsentPromptCopy {
             title: "t".into(),

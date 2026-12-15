@@ -16,6 +16,7 @@ pub use pool::{OverlayEvent, OverlayHandler, OverlayPool, OverlaySurface};
 pub use recording_hud::{RecordingHud, RecordingTarget};
 pub use scrolling_hud::ScrollingCaptureHud;
 
+use crate::automation_capture::PendingAutomationCapture;
 use crate::backend::{DisplayBackend, ScreenRecordingManager, SystemClipboard};
 use crate::state::{AppAction, AppContext, RecordingStartMode};
 use anyhow::{Context, Result, anyhow};
@@ -23,6 +24,7 @@ use common::{after_ms, list_monitors, monitor_index_at, run_blocking};
 use gtk4::glib;
 use gtk4::prelude::*;
 use image::{DynamicImage, RgbaImage};
+use snapshotty_automations::PostCaptureRouting;
 use snapshotty_config::ImageFormatOption;
 use snapshotty_core::{
     CaptureKind, CaptureNamingContext, CaptureOutputNaming, Rect, SnapshottyPaths,
@@ -144,6 +146,35 @@ pub fn save_screenshot_image(
 struct CompletionOutcome {
     title: String,
     body: Option<String>,
+}
+
+/// Finishes an automation-started screenshot: saves the capture and hands it to the waiting run,
+/// which executes the automation's steps. Returns the error to show, if any (steps report their own
+/// progress through notifications).
+fn complete_automation_screenshot(
+    ctx: &Arc<AppContext>,
+    img: &RgbaImage,
+    meta: &CaptureMeta,
+    pending: PendingAutomationCapture,
+) -> Result<Option<String>> {
+    let saved = match save_screenshot_image(ctx, img, meta, pending.save_to_export) {
+        Ok(saved) => saved,
+        Err(err) => {
+            pending.abandon();
+            return Err(err);
+        }
+    };
+    ctx.play_sound("camera");
+    let PostCaptureRouting::Automation { run_id } = pending.routing else {
+        pending.abandon();
+        return Ok(None);
+    };
+    Ok(pending
+        .runner
+        .complete(run_id, std::slice::from_ref(&saved.path))
+        .map(|res| res.report())
+        .filter(|report| report.is_error)
+        .map(|report| report.message))
 }
 
 fn file_label(path: &Path) -> String {
@@ -436,6 +467,7 @@ impl OverlayCoordinator {
         let proceed = move |ok: bool| {
             if !ok {
                 this.end_session();
+                this.abandon_automation_capture();
                 return;
             }
             let include_cursor = this.ctx.prefs().capture.screenshot_show_cursor;
@@ -452,6 +484,7 @@ impl OverlayCoordinator {
                             CompletionIntent::AfterCapture,
                         ),
                         Err(err) => {
+                            this2.abandon_automation_capture();
                             this2.show_toast("Capture failed", Some(&err.to_string()), true)
                         }
                     }
@@ -498,7 +531,10 @@ impl OverlayCoordinator {
                         CaptureMeta::default(),
                         CompletionIntent::AfterCapture,
                     ),
-                    Err(err) => this.show_toast("Capture failed", Some(&err.to_string()), true),
+                    Err(err) => {
+                        this.abandon_automation_capture();
+                        this.show_toast("Capture failed", Some(&err.to_string()), true)
+                    }
                 }
             },
         );
@@ -531,6 +567,7 @@ impl OverlayCoordinator {
                         CompletionIntent::AfterCapture,
                     ),
                     Err(err) => {
+                        this.abandon_automation_capture();
                         this.show_toast("Window capture failed", Some(&err.to_string()), true)
                     }
                 }
@@ -683,6 +720,26 @@ impl OverlayCoordinator {
     ) {
         let ctx = self.ctx.clone();
         let this = self.clone();
+        // A capture started by an automation belongs to that run, whatever the toolbar offered.
+        if let Some(pending) = self.ctx.automation_capture.take_for(false) {
+            run_blocking(
+                move || {
+                    complete_automation_screenshot(&ctx, &img, &meta, pending)
+                        .map_err(|e| e.to_string())
+                },
+                move |result| match result {
+                    Ok(None) => {}
+                    Ok(Some(message)) => {
+                        this.show_toast("Automation stopped", Some(&message), true);
+                    }
+                    Err(err) => {
+                        this.ctx.play_sound("failed");
+                        this.show_toast("Capture failed", Some(&err), true);
+                    }
+                },
+            );
+            return;
+        }
         run_blocking(
             move || perform_completion(&ctx, &img, &meta, &intent).map_err(|e| e.to_string()),
             move |result| match result {
@@ -776,6 +833,11 @@ impl OverlayCoordinator {
             (AreaPurpose::Recording { .. }, _)
             | (_, ToolbarAction::Record)
             | (_, ToolbarAction::Gif) => {
+                // A screenshot automation that the user turned into a recording has no capture to
+                // wait for; a recording automation keeps its run until the recording ends.
+                if !matches!(result.purpose, AreaPurpose::Recording { .. }) {
+                    self.abandon_automation_capture();
+                }
                 let gif = matches!(action, ToolbarAction::Gif)
                     || matches!(result.purpose, AreaPurpose::Recording { gif: true });
                 let display_id = {
@@ -820,6 +882,7 @@ impl OverlayCoordinator {
                 Box::new(move |img| {
                     let this = this_inner;
                     let Some(img) = img else {
+                        this.abandon_automation_capture();
                         this.show_toast(
                             "Capture failed",
                             Some("Could not read the selected pixels."),
@@ -829,10 +892,17 @@ impl OverlayCoordinator {
                     };
                     match (&result.purpose, &action) {
                         (AreaPurpose::Ocr { translate }, _) => {
+                            this.abandon_automation_capture();
                             tools_hud::run_ocr(&this, img, *translate)
                         }
-                        (_, ToolbarAction::Ocr) => tools_hud::run_ocr(&this, img, false),
-                        (AreaPurpose::Cutout, _) => tools_hud::run_cutout(&this, img, meta),
+                        (_, ToolbarAction::Ocr) => {
+                            this.abandon_automation_capture();
+                            tools_hud::run_ocr(&this, img, false)
+                        }
+                        (AreaPurpose::Cutout, _) => {
+                            this.abandon_automation_capture();
+                            tools_hud::run_cutout(&this, img, meta)
+                        }
                         (_, ToolbarAction::Screenshot) => {
                             this.complete_screenshot(img, meta, CompletionIntent::AfterCapture)
                         }
@@ -870,12 +940,22 @@ impl OverlayCoordinator {
     /// Called by selection sessions that were cancelled.
     pub(crate) fn on_area_cancelled(self: &Rc<Self>) {
         self.end_session();
+        self.abandon_automation_capture();
     }
 
     /// Dismisses any active capture overlay or pre-recording toolbar cleanly.
     pub fn cancel_active_overlays(self: &Rc<Self>) {
         self.end_session();
         self.recording_hud().dismiss_pre_toolbar();
+        self.abandon_automation_capture();
+    }
+
+    /// Ends the automation run that started the current capture because the capture was cancelled
+    /// or failed. A recording that is already running keeps its run.
+    pub(crate) fn abandon_automation_capture(&self) {
+        self.ctx
+            .automation_capture
+            .abandon_unless_recording_active(self.ctx.is_recording.load(Ordering::SeqCst));
     }
 
     /// Runs `delayed` captures: shows the countdown HUD, then invokes `proceed(true)` or `(false)`.
