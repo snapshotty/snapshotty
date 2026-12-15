@@ -28,7 +28,8 @@ pub use models::{
 pub use renderer::{AnnotateExporter, AnnotateRenderSnapshot, AnnotationRenderer, EditorMode};
 pub use session_store::{
     ANNOTATION_SESSION_SCHEMA_VERSION, AnnotationSessionData, AnnotationSessionStore,
-    PersistedAnnotationItem, PersistedAnnotationSession, PersistedFileSignature,
+    PersistedAnnotationItem, PersistedAnnotationSession, PersistedCombineSession,
+    PersistedFileSignature,
 };
 pub use state::{
     ANNOTATION_DUPLICATION_OFFSET, AnnotateAutoTranslateLayout, AnnotateCutOutTransform,

@@ -11,7 +11,9 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use image::DynamicImage;
-use snapshotty_annotate::{AnnotateState, AnnotationSessionData};
+use snapshotty_annotate::{
+    AnnotateState, AnnotationKind, AnnotationSessionData, PersistedCombineSession,
+};
 use snapshotty_config::{AnnotationToolType, ImageFormatOption};
 use snapshotty_core::{
     CaptureKind, CaptureNamingContext, CaptureOutputNaming, Size, SnapshottyPaths,
@@ -449,43 +451,64 @@ impl AnnotateWindowManager {
 
 fn persist_session(ctx: &AppContext, core: &EditorCore, source_path: &std::path::Path) {
     let st = core.lock();
+    if let Some(data) = build_session_data(&st) {
+        let _ = ctx.annotation_sessions.persist(&data, source_path);
+    }
+}
+
+fn png_bytes(img: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    DynamicImage::ImageRgba8(img.clone())
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .ok()?;
+    Some(bytes)
+}
+
+/// Everything needed to reopen the editor exactly as it was: the untouched original, the edits,
+/// the images that were combined or pasted in as layers, and the combine layout.
+fn build_session_data(st: &AnnotateState) -> Option<AnnotationSessionData> {
     let orig = st
         .original_source_image
         .as_ref()
         .unwrap_or(&st.source_image);
-    let dyn_orig = DynamicImage::ImageRgba8(orig.clone());
-    let mut bytes = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut bytes);
-    if dyn_orig
-        .write_to(&mut cursor, image::ImageFormat::Png)
-        .is_ok()
+    let mut data = AnnotationSessionData::new(png_bytes(orig)?);
+    data.source_logical_size = Some(Size::new(
+        st.source_logical_size.width,
+        st.source_logical_size.height,
+    ));
+    data.canvas_effects = st.effects.clone();
+    data.crop_rect = st.crop_rect;
+    data.annotations = st.annotations.clone();
+    data.image_adjustments = st.image_adjustments;
+    if st.has_subject_cutout
+        && let Some(cut_bytes) = st.cutout_image.as_ref().and_then(png_bytes)
     {
-        let mut data = AnnotationSessionData::new(bytes);
-        data.source_logical_size = Some(Size::new(
-            st.source_logical_size.width,
-            st.source_logical_size.height,
-        ));
-        data.canvas_effects = st.effects.clone();
-        data.crop_rect = st.crop_rect;
-        data.annotations = st.annotations.clone();
-        data.image_adjustments = st.image_adjustments;
-        if st.has_subject_cutout
-            && let Some(cut) = &st.cutout_image
-        {
-            let mut cut_bytes = Vec::new();
-            if DynamicImage::ImageRgba8(cut.clone())
-                .write_to(
-                    &mut std::io::Cursor::new(&mut cut_bytes),
-                    image::ImageFormat::Png,
-                )
-                .is_ok()
-            {
-                data.is_cutout_applied = true;
-                data.cutout_image_data = Some(cut_bytes);
-            }
-        }
-        let _ = ctx.annotation_sessions.persist(&data, source_path);
+        data.is_cutout_applied = true;
+        data.cutout_image_data = Some(cut_bytes);
     }
+    // Only layers that annotations still point at are kept; undone ones are not saved.
+    for item in &st.annotations {
+        if let AnnotationKind::EmbeddedImage(id) = item.kind
+            && let Some(bytes) = st.embedded_images.get(&id).and_then(png_bytes)
+        {
+            data.embedded_image_assets_data.insert(id, bytes);
+        }
+    }
+    if st.is_combine_mode {
+        data.combine_session = Some(PersistedCombineSession {
+            mode_raw_value: "stitch".to_string(),
+            direction_raw_value: "auto".to_string(),
+            gap: st.combine_gap,
+            free_bounds_by_annotation_id: Default::default(),
+            stitch_rows: None,
+            overlay_annotation_ids: None,
+            layout_revision: Some(1),
+        });
+    }
+    Some(data)
 }
 
 fn save_annotation_image_to(
@@ -577,6 +600,16 @@ fn restore_session(state: &mut AnnotateState, saved: AnnotationSessionData) {
     state.effects = saved.canvas_effects;
     state.crop_rect = saved.crop_rect;
     state.image_adjustments = saved.image_adjustments;
+    // Combined and pasted images: the annotations only refer to them by id.
+    for (id, bytes) in &saved.embedded_image_assets_data {
+        if let Ok(img) = image::load_from_memory(bytes) {
+            state.embedded_images.insert(*id, img.to_rgba8());
+        }
+    }
+    if let Some(combine) = &saved.combine_session {
+        state.is_combine_mode = true;
+        state.combine_gap = combine.gap;
+    }
     state.annotations.extend(saved.annotations);
 }
 
@@ -739,5 +772,57 @@ mod tests {
         assert_eq!(state.effects.padding, 12.0);
         assert!(state.crop_rect.is_some());
         assert_eq!(state.annotations.len(), annotations_before);
+    }
+
+    /// Combine three images, paste a fourth, save the session, reopen it: the editor must render
+    /// exactly what it rendered before, instead of dropping the extra images (the annotations only
+    /// refer to them by id).
+    #[test]
+    fn combined_and_pasted_images_survive_a_save_and_reopen() {
+        use snapshotty_annotate::{AnnotationSessionStore, EditorMode};
+        let solid = |w, h, c: [u8; 4]| image::RgbaImage::from_pixel(w, h, image::Rgba(c));
+        let base = solid(60, 40, [200, 30, 30, 255]);
+
+        let mut state = AnnotateState::new(base.clone());
+        state.is_combine_mode = true;
+        state.combine_gap = 10.0;
+        let tall = snapshotty_core::Rect::new(0.0, 0.0, 60.0, 40.0);
+        for (i, color) in [[30, 200, 30, 255], [30, 30, 200, 255], [220, 200, 30, 255]]
+            .into_iter()
+            .enumerate()
+        {
+            state.add_embedded_image_at(
+                solid(60, 40, color),
+                snapshotty_core::Rect::new(0.0, 50.0 * (i as f64 + 1.0), tall.width, tall.height),
+                None,
+            );
+        }
+        let before = state.export_final_image(EditorMode::Annotate).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = AnnotationSessionStore::new(dir.path().join("sessions"));
+        let source = dir.path().join("shot.png");
+        base.save(&source).unwrap();
+        store
+            .persist(&build_session_data(&state).unwrap(), &source)
+            .unwrap();
+
+        let saved = store.load(&source).expect("session was saved");
+        assert_eq!(saved.embedded_image_assets_data.len(), 3);
+        let mut reopened = AnnotateState::new(base);
+        restore_session(&mut reopened, saved);
+
+        assert_eq!(reopened.embedded_images.len(), 3);
+        assert!(reopened.is_combine_mode);
+        assert_eq!(reopened.combine_gap, 10.0);
+        let after = reopened.export_final_image(EditorMode::Annotate).unwrap();
+        assert_eq!(
+            (after.width(), after.height()),
+            (before.width(), before.height())
+        );
+        assert_eq!(
+            after, before,
+            "the reopened editor renders the same picture"
+        );
     }
 }
