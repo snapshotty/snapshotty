@@ -117,9 +117,18 @@ impl AnnotateWindowManager {
 
         let mut state = AnnotateState::new(img);
         {
-            let annotate = self.ctx.prefs().annotate;
+            let prefs = self.ctx.prefs();
+            let annotate = prefs.annotate;
             state.auto_expand_canvas = annotate.auto_expand_canvas;
             state.crop_snap_to_edges = annotate.crop_snap_to_edges;
+            state.selected_tool = starting_tool(
+                annotate.default_tool,
+                annotate
+                    .remember_last_tool
+                    .then_some(annotate.last_used_tool)
+                    .flatten(),
+                &prefs.shortcuts,
+            );
         }
         if let Some(saved) = session {
             restore_session(&mut state, saved);
@@ -247,6 +256,19 @@ impl AnnotateWindowManager {
                     c.paste_annotations();
                     return glib::Propagation::Stop;
                 }
+                // One-letter tool keys (rebindable in Settings → Shortcuts).
+                if !mods.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK
+                        | gdk::ModifierType::SHIFT_MASK,
+                ) && !c.is_text_editing()
+                    && let Some(ch) = key.to_unicode()
+                    && let Some(tool) = tool_for_key(&ctx.prefs().shortcuts, ch)
+                {
+                    c.set_tool(tool);
+                    return glib::Propagation::Stop;
+                }
                 if (key == gdk::Key::Delete || key == gdk::Key::BackSpace)
                     && !c.is_text_editing()
                     && c.has_selection()
@@ -298,25 +320,17 @@ impl AnnotateWindowManager {
         bar.set_margin_start(10);
         bar.set_margin_end(10);
 
-        let tools = [
-            (AnnotationToolType::Selection, "Select"),
-            (AnnotationToolType::Arrow, "Arrow"),
-            (AnnotationToolType::Line, "Line"),
-            (AnnotationToolType::Rectangle, "Rect"),
-            (AnnotationToolType::Oval, "Oval"),
-            (AnnotationToolType::Pencil, "Draw"),
-            (AnnotationToolType::Text, "Text"),
-            (AnnotationToolType::Counter, "Step"),
-            (AnnotationToolType::Blur, "Blur"),
-            (AnnotationToolType::Highlighter, "Highlight"),
-            (AnnotationToolType::Spotlight, "Spot"),
-            (AnnotationToolType::Magnifier, "Zoom"),
-            (AnnotationToolType::Measure, "Measure"),
-            (AnnotationToolType::Crop, "Crop"),
-        ];
-
-        for (tool, label) in tools {
+        let shortcuts = self.ctx.prefs().shortcuts;
+        for (tool, label) in STUDIO_TOOLS {
+            // Tools switched off in Settings → Shortcuts leave the toolbar.
+            if !shortcuts.is_annotate_tool_enabled(tool) {
+                continue;
+            }
             let b = gtk4::Button::with_label(label);
+            b.set_tooltip_text(Some(&match shortcuts.annotate_tool_key(tool) {
+                Some(key) => format!("{} ({})", tool.display_name(), key.to_ascii_uppercase()),
+                None => tool.display_name().to_string(),
+            }));
             let c = core.clone();
             b.connect_clicked(move |_| c.set_tool(tool));
             bar.append(&b);
@@ -447,6 +461,64 @@ impl AnnotateWindowManager {
         bar.append(&save_btn);
         bar
     }
+}
+
+/// Tools on the Studio toolbar, in order. Cut Out is the toolbar's own button and Stamp comes
+/// from the stamp library in the sidebar, but both still have a key.
+const STUDIO_TOOLS: [(AnnotationToolType, &str); 16] = [
+    (AnnotationToolType::Selection, "Select"),
+    (AnnotationToolType::Arrow, "Arrow"),
+    (AnnotationToolType::Line, "Line"),
+    (AnnotationToolType::Rectangle, "Rect"),
+    (AnnotationToolType::FilledRectangle, "Fill"),
+    (AnnotationToolType::Oval, "Oval"),
+    (AnnotationToolType::Pencil, "Draw"),
+    (AnnotationToolType::Text, "Text"),
+    (AnnotationToolType::Counter, "Step"),
+    (AnnotationToolType::Blur, "Blur"),
+    (AnnotationToolType::Highlighter, "Highlight"),
+    (AnnotationToolType::Spotlight, "Spot"),
+    (AnnotationToolType::Magnifier, "Zoom"),
+    (AnnotationToolType::Measure, "Measure"),
+    (AnnotationToolType::Watermark, "Mark"),
+    (AnnotationToolType::Crop, "Crop"),
+];
+
+/// The tool whose one-letter key is `ch`, if that tool is on and the key is bound.
+fn tool_for_key(
+    shortcuts: &snapshotty_config::ShortcutPreferences,
+    ch: char,
+) -> Option<AnnotationToolType> {
+    let ch = ch.to_ascii_lowercase();
+    AnnotationToolType::CONFIGURABLE_TOOLS
+        .into_iter()
+        .find(|tool| {
+            // Cut Out is a different kind of action here (the toolbar's Cutout button).
+            *tool != AnnotationToolType::CutOut
+                && shortcuts.is_annotate_tool_enabled(*tool)
+                && shortcuts
+                    .annotate_tool_key(*tool)
+                    .map(|k| k.to_ascii_lowercase())
+                    == Some(ch)
+        })
+}
+
+/// The tool selected when an editor opens: the last one used when "remember last tool" is on,
+/// otherwise the default tool from Settings, and the selection tool if that tool is switched off.
+fn starting_tool(
+    default_tool: AnnotationToolType,
+    remembered: Option<AnnotationToolType>,
+    shortcuts: &snapshotty_config::ShortcutPreferences,
+) -> AnnotationToolType {
+    let usable = |t: AnnotationToolType| {
+        t.is_configurable()
+            && t != AnnotationToolType::CutOut
+            && shortcuts.is_annotate_tool_enabled(t)
+    };
+    remembered
+        .filter(|t| usable(*t))
+        .or(Some(default_tool).filter(|t| usable(*t)))
+        .unwrap_or(AnnotationToolType::Selection)
 }
 
 fn persist_session(ctx: &AppContext, core: &EditorCore, source_path: &std::path::Path) {
@@ -824,5 +896,55 @@ mod tests {
             after, before,
             "the reopened editor renders the same picture"
         );
+    }
+
+    #[test]
+    fn tool_keys_follow_the_shortcut_settings() {
+        let mut shortcuts = snapshotty_config::ShortcutPreferences::default();
+        assert_eq!(
+            tool_for_key(&shortcuts, 'r'),
+            Some(AnnotationToolType::Rectangle)
+        );
+        assert_eq!(
+            tool_for_key(&shortcuts, 'R'),
+            Some(AnnotationToolType::Rectangle)
+        );
+        assert_eq!(
+            tool_for_key(&shortcuts, 'w'),
+            Some(AnnotationToolType::Watermark)
+        );
+        assert_eq!(
+            tool_for_key(&shortcuts, 'x'),
+            None,
+            "Cut Out is not a drawing tool here"
+        );
+        assert_eq!(tool_for_key(&shortcuts, '1'), None);
+
+        shortcuts.set_annotate_tool_enabled(AnnotationToolType::Rectangle, false);
+        assert_eq!(
+            tool_for_key(&shortcuts, 'r'),
+            None,
+            "a disabled tool has no key"
+        );
+
+        shortcuts.set_annotate_tool_key(AnnotationToolType::Oval, Some('e'));
+        assert_eq!(
+            tool_for_key(&shortcuts, 'e'),
+            Some(AnnotationToolType::Oval)
+        );
+        assert_eq!(tool_for_key(&shortcuts, 'o'), None, "the old key is gone");
+    }
+
+    #[test]
+    fn the_editor_opens_with_the_remembered_or_default_tool() {
+        use AnnotationToolType::*;
+        let mut shortcuts = snapshotty_config::ShortcutPreferences::default();
+        assert_eq!(starting_tool(Arrow, None, &shortcuts), Arrow);
+        assert_eq!(starting_tool(Arrow, Some(Blur), &shortcuts), Blur);
+        shortcuts.set_annotate_tool_enabled(Blur, false);
+        assert_eq!(starting_tool(Arrow, Some(Blur), &shortcuts), Arrow);
+        shortcuts.set_annotate_tool_enabled(Arrow, false);
+        assert_eq!(starting_tool(Arrow, Some(Blur), &shortcuts), Selection);
+        assert_eq!(starting_tool(Mockup, None, &shortcuts), Selection);
     }
 }

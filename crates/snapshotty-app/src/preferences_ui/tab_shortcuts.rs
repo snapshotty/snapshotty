@@ -5,7 +5,12 @@ use super::ui_kit::{TabEnv, badge, keycap_box, pill_button};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use snapshotty_config::{GlobalShortcutKind, ModifierMask, OverlayShortcutKind, ShortcutConfig};
+use snapshotty_config::{
+    AnnotationToolType, GlobalShortcutKind, ModifierMask, OverlayShortcutKind, ShortcutConfig,
+    ShortcutValidationDecision, ShortcutValidationService,
+};
+use std::cell::Cell;
+use std::rc::Rc;
 
 pub fn shortcuts(env: &TabEnv) -> gtk4::Box {
     let k = env.kit_for("shortcuts");
@@ -152,7 +157,93 @@ pub fn shortcuts(env: &TabEnv) -> gtk4::Box {
         );
     }
 
+    annotation_tools_card(&k, &page);
+
     page
+}
+
+/// One-letter keys that switch tools in Annotation Studio, each with an on/off switch. A tool that
+/// is off disappears from the Studio toolbar and its key does nothing.
+fn annotation_tools_card(k: &super::ui_kit::Kit, page: &gtk4::Box) {
+    let card = k.card(page, Some("Annotation Studio Tools"));
+    for tool in AnnotationToolType::CONFIGURABLE_TOOLS {
+        // Cut Out is the toolbar's own button, not a tool with a key.
+        if tool == AnnotationToolType::CutOut {
+            continue;
+        }
+        let shortcuts = k.ctx.prefs().shortcuts;
+        let entry = gtk4::Entry::builder()
+            .max_length(1)
+            .width_chars(2)
+            .max_width_chars(2)
+            .text(
+                shortcuts
+                    .annotate_tool_key(tool)
+                    .map(|c| c.to_ascii_uppercase().to_string())
+                    .unwrap_or_default(),
+            )
+            .placeholder_text("–")
+            .build();
+        let switch = gtk4::Switch::builder()
+            .active(shortcuts.is_annotate_tool_enabled(tool))
+            .valign(gtk4::Align::Center)
+            .build();
+        let holder = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+        holder.append(&entry);
+        holder.append(&switch);
+        k.row(&card, tool.display_name(), None, &holder);
+
+        let reverting = Rc::new(Cell::new(false));
+        {
+            let k = k.clone();
+            let reverting = reverting.clone();
+            entry.connect_changed(move |e| {
+                if reverting.get() {
+                    return;
+                }
+                let text = e.text().to_string();
+                let key = text.chars().next().map(|c| c.to_ascii_lowercase());
+                if let Some(c) = key {
+                    match ShortcutValidationService::validate_annotate_tool_shortcut(
+                        &k.ctx.prefs().shortcuts,
+                        tool,
+                        c,
+                    ) {
+                        ShortcutValidationDecision::Reject(issue) => {
+                            k.toast_err(&issue.message);
+                            reverting.set(true);
+                            e.set_text(
+                                &k.ctx
+                                    .prefs()
+                                    .shortcuts
+                                    .annotate_tool_key(tool)
+                                    .map(|c| c.to_ascii_uppercase().to_string())
+                                    .unwrap_or_default(),
+                            );
+                            reverting.set(false);
+                            return;
+                        }
+                        ShortcutValidationDecision::Accept(_) if !c.is_ascii_alphabetic() => {
+                            k.toast_err("Use a letter from A to Z");
+                            reverting.set(true);
+                            e.set_text("");
+                            reverting.set(false);
+                            return;
+                        }
+                        ShortcutValidationDecision::Accept(_) => {}
+                    }
+                }
+                k.save(move |p| p.shortcuts.set_annotate_tool_key(tool, key));
+            });
+        }
+        {
+            let k = k.clone();
+            switch.connect_state_set(move |_, on| {
+                k.save(move |p| p.shortcuts.set_annotate_tool_enabled(tool, on));
+                gtk4::glib::Propagation::Proceed
+            });
+        }
+    }
 }
 
 fn gdk_mods_to_mask(state: gdk::ModifierType) -> ModifierMask {
