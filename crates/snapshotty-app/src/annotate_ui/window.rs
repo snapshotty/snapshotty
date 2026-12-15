@@ -114,6 +114,11 @@ impl AnnotateWindowManager {
             .map_or(file_img, |i| i.to_rgba8());
 
         let mut state = AnnotateState::new(img);
+        {
+            let annotate = self.ctx.prefs().annotate;
+            state.auto_expand_canvas = annotate.auto_expand_canvas;
+            state.crop_snap_to_edges = annotate.crop_snap_to_edges;
+        }
         if let Some(saved) = session {
             restore_session(&mut state, saved);
         }
@@ -627,7 +632,7 @@ fn save_annotation_file(
     };
     encode_image_to(&img, &dest, format)?;
     let out = dest;
-    if let Ok(rec) = ctx.history_store.add_capture(
+    if let Some(rec) = ctx.record_history(
         &out,
         CaptureHistoryType::Screenshot,
         Some(img.width()),

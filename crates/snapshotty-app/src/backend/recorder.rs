@@ -740,7 +740,8 @@ impl ScreenRecordingManager {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
 
-        let metadata = if !is_gif {
+        // Cursor and click telemetry for the Video Studio is only kept when Studio mode is on.
+        let metadata = if !is_gif && prefs.recording.recording_studio_mode {
             let tel = active.telemetry.lock().ok();
             let samples = tel
                 .as_ref()
@@ -787,7 +788,7 @@ impl ScreenRecordingManager {
             } else {
                 CaptureHistoryType::Video
             };
-            if let Ok(rec) = self.ctx.history_store.add_capture(
+            if let Some(rec) = self.ctx.record_history(
                 &dest_path,
                 hist_type,
                 Some(width),

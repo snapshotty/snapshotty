@@ -120,20 +120,17 @@ pub fn save_screenshot_image(
         .map_err(|e| anyhow!("Failed to encode screenshot: {e}"))?;
 
     let mut record_id = None;
-    match ctx.history_store.add_capture(
+    if let Some(record) = ctx.record_history(
         &path,
         CaptureHistoryType::Screenshot,
         Some(img.width()),
         Some(img.height()),
         None,
     ) {
-        Ok(record) => {
-            record_id = Some(record.id);
-            let _ =
-                ctx.thumbnails
-                    .generate_from_image(record.id, &dynamic, Some(&ctx.history_store));
-        }
-        Err(err) => tracing::warn!("history record failed: {err}"),
+        record_id = Some(record.id);
+        let _ = ctx
+            .thumbnails
+            .generate_from_image(record.id, &dynamic, Some(&ctx.history_store));
     }
     Ok(SavedCapture {
         path,

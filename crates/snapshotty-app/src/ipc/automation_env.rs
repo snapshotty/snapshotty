@@ -450,10 +450,7 @@ impl AutomationRunEnvironment for AppAutomationBridge {
             AutomationFileKind::Gif => CaptureHistoryType::Gif,
         };
         let (w, h) = image::image_dimensions(path).ok().unzip();
-        let _ = self
-            .ctx
-            .history_store
-            .add_capture(path, hist_type, w, h, None);
+        let _ = self.ctx.record_history(path, hist_type, w, h, None);
     }
 
     fn notify(

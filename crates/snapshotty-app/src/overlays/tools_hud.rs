@@ -1020,15 +1020,17 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
                 return;
             }
             let _ = SystemClipboard::copy_text(&display_text);
-            coord_c.show_toast(
-                if translated.is_some() {
-                    "Translated text copied"
-                } else {
-                    "Recognized text copied"
-                },
-                Some(&display_text.chars().take(120).collect::<String>()),
-                false,
-            );
+            if coord_c.ctx.prefs().ocr_translate.ocr_success_notification {
+                coord_c.show_toast(
+                    if translated.is_some() {
+                        "Translated text copied"
+                    } else {
+                        "Recognized text copied"
+                    },
+                    Some(&display_text.chars().take(120).collect::<String>()),
+                    false,
+                );
+            }
         },
     );
 }

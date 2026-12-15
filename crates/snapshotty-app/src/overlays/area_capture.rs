@@ -1470,7 +1470,10 @@ impl AreaCaptureSession {
             }
         }
 
-        // W × H pill
+        // W × H pill ("Show dimensions & helper HUD" in Settings).
+        if !self.prefs.capture.show_selection_area_overlay {
+            return;
+        }
         let label = dimension_label(sel);
         set_font(cr, 12.0, true, true);
         let (tw, _) = text_size(cr, &label);

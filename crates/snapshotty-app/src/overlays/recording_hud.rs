@@ -614,7 +614,12 @@ impl RecordingHud {
         dim_lbl.add_css_class("snapshotty-hud-title");
 
         let gif_btn = gtk4::ToggleButton::with_label("GIF");
-        gif_btn.set_active(target.gif);
+        // "Default Output Mode" in Settings picks the starting choice.
+        gif_btn.set_active(
+            target.gif
+                || coord.ctx.prefs().recording.recording_output_mode
+                    == snapshotty_config::RecordingOutputMode::Gif,
+        );
 
         let clicks_btn = gtk4::ToggleButton::with_label("Clicks");
         clicks_btn.set_tooltip_text(Some("Highlight pointer clicks with ripple rings"));
@@ -625,9 +630,6 @@ impl RecordingHud {
 
         let sys_btn = gtk4::ToggleButton::with_label("System Audio");
         sys_btn.set_active(prefs.recording.recording_capture_audio);
-
-        let cam_btn = gtk4::ToggleButton::with_label("Camera");
-        cam_btn.set_active(false);
 
         let cur_btn = gtk4::ToggleButton::with_label("Cursor");
         cur_btn.set_active(prefs.recording.recording_show_cursor);
@@ -640,7 +642,6 @@ impl RecordingHud {
         root.append(&clicks_btn);
         root.append(&mic_btn);
         root.append(&sys_btn);
-        root.append(&cam_btn);
         root.append(&cur_btn);
         root.append(&rec_btn);
         root.append(&cancel_btn);
@@ -667,7 +668,8 @@ impl RecordingHud {
                 show_cursor: cur_btn.is_active(),
                 system_audio: sys_btn.is_active(),
                 microphone: mic_btn.is_active(),
-                record_camera: cam_btn.is_active(),
+                // Webcam recording is not implemented; the request field stays for the CLI.
+                record_camera: false,
                 output_override: None,
                 is_cli_session: false,
             };

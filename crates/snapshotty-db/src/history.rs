@@ -1044,6 +1044,32 @@ impl CaptureHistoryRetentionService {
         if !policy.history_enabled {
             return Ok(RetentionSweepReport::default());
         }
+        let mut report = self.sweep_records(store, paths, policy, now)?;
+        let remaining_records = store.fetch_all()?;
+        report.deleted_annotation_sessions = Self::cleanup_orphaned_annotation_sessions(
+            &remaining_records,
+            &paths.annotation_sessions_dir(),
+        );
+        report.deleted_video_editor_sessions = Self::cleanup_orphaned_video_editor_sessions(
+            &remaining_records,
+            &paths.video_editor_sessions_dir(),
+        );
+        Ok(report)
+    }
+
+    /// Age / count retention of history records, the temporary captures they point to, and orphaned
+    /// thumbnails. Unlike [`Self::sweep`] it never touches editor sessions: those keep the untouched
+    /// original of files edited in place, including files that were never in the history.
+    pub fn sweep_records(
+        &self,
+        store: &CaptureHistoryStore,
+        paths: &SnapshottyPaths,
+        policy: &RetentionPolicy,
+        now: DateTime<Utc>,
+    ) -> Result<RetentionSweepReport> {
+        if !policy.history_enabled {
+            return Ok(RetentionSweepReport::default());
+        }
 
         let records_before = store.fetch_all()?;
         let temp_candidates = Self::temp_file_paths_for_records_to_delete(
@@ -1081,22 +1107,13 @@ impl CaptureHistoryRetentionService {
         let remaining_records = store.fetch_all()?;
         let deleted_thumbnails =
             Self::cleanup_orphaned_thumbnails(&remaining_records, &paths.history_thumbnails_dir());
-        let deleted_annotation_sessions = Self::cleanup_orphaned_annotation_sessions(
-            &remaining_records,
-            &paths.annotation_sessions_dir(),
-        );
-        let deleted_video_editor_sessions = Self::cleanup_orphaned_video_editor_sessions(
-            &remaining_records,
-            &paths.video_editor_sessions_dir(),
-        );
 
         Ok(RetentionSweepReport {
             deleted_records_by_age,
             deleted_records_by_count,
             deleted_temp_files,
             deleted_thumbnails,
-            deleted_annotation_sessions,
-            deleted_video_editor_sessions,
+            ..RetentionSweepReport::default()
         })
     }
 
@@ -1537,6 +1554,76 @@ mod tests {
         assert!(keep_ann_dir.exists());
         assert!(!orphan_ann_dir.exists());
         assert!(!orphan_vid_dir.exists());
+    }
+
+    #[test]
+    fn records_sweep_trims_history_but_never_deletes_editor_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        std::fs::create_dir_all(paths.captures_dir()).unwrap();
+        std::fs::create_dir_all(paths.history_thumbnails_dir()).unwrap();
+        std::fs::create_dir_all(paths.video_editor_sessions_dir()).unwrap();
+        let db = DatabaseManager::open(&paths.database_path()).unwrap();
+        let store = CaptureHistoryStore::new(db);
+        let now = Utc::now();
+
+        // An old temporary capture and a recent one.
+        let old_file = paths.captures_dir().join("old.png");
+        let new_file = paths.captures_dir().join("new.png");
+        std::fs::write(&old_file, b"old").unwrap();
+        std::fs::write(&new_file, b"new").unwrap();
+        for (file, name, age) in [(&old_file, "old.png", 40), (&new_file, "new.png", 1)] {
+            store
+                .add(&CaptureHistoryRecord {
+                    id: Uuid::new_v4(),
+                    file_path: file.clone(),
+                    file_name: name.into(),
+                    capture_type: CaptureHistoryType::Screenshot,
+                    width: None,
+                    height: None,
+                    duration_seconds: None,
+                    file_size: 3,
+                    created_at: now - Duration::days(age),
+                    updated_at: now - Duration::days(age),
+                    thumbnail_path: None,
+                })
+                .unwrap();
+        }
+
+        // The preserved original of a video edited in place that was never in the history. The full
+        // sweep treats it as an orphan; the records sweep must not touch it.
+        let session = paths.video_editor_sessions_dir().join("master");
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(session.join("manifest.json"), "{}").unwrap();
+        std::fs::write(session.join("source.mp4"), b"the only copy of the original").unwrap();
+
+        let policy = RetentionPolicy {
+            history_enabled: true,
+            retention_days: 30,
+            max_count: 0,
+        };
+        let report = CaptureHistoryRetentionService
+            .sweep_records(&store, &paths, &policy, now)
+            .unwrap();
+        assert_eq!(report.deleted_records_by_age, 1);
+        assert_eq!(report.deleted_temp_files, 1);
+        assert!(!old_file.exists() && new_file.exists());
+        assert_eq!(report.deleted_video_editor_sessions, 0);
+        assert!(
+            session.join("source.mp4").exists(),
+            "records retention must never delete an editor session"
+        );
+
+        // Disabled history means nothing is swept at all.
+        let disabled = RetentionPolicy {
+            history_enabled: false,
+            ..policy
+        };
+        let none = CaptureHistoryRetentionService
+            .sweep_records(&store, &paths, &disabled, now)
+            .unwrap();
+        assert_eq!(none.deleted_records_by_age, 0);
+        assert!(new_file.exists());
     }
 
     #[test]

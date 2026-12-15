@@ -213,6 +213,18 @@ fn main() {
         let prefs_mgr =
             PreferencesWindowManager::new(gtk_app, ctx.clone(), display.clone(), hotkeys.clone());
 
+        // Apply "keep history for N days / maximum items" at startup and then hourly.
+        {
+            let ctx_r = ctx.clone();
+            run_blocking(move || ctx_r.run_history_retention(), |()| {});
+            let ctx_t = ctx.clone();
+            glib::timeout_add_seconds_local(3600, move || {
+                let ctx_r = ctx_t.clone();
+                run_blocking(move || ctx_r.run_history_retention(), |()| {});
+                glib::ControlFlow::Continue
+            });
+        }
+
         let mut rx = ctx.action_tx.subscribe();
         let app_c = gtk_app.clone();
         let ctx_c = ctx.clone();

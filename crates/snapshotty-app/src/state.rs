@@ -14,8 +14,9 @@ use snapshotty_core::{
     SnapshottyPaths,
 };
 use snapshotty_db::{
-    CaptureHistoryStore, CloudUploadHistoryStore, DatabaseManager, HistoryThumbnailGenerator,
-    RecordingMetadataStore,
+    CaptureHistoryRecord, CaptureHistoryRetentionService, CaptureHistoryStore, CaptureHistoryType,
+    CloudUploadHistoryStore, DatabaseManager, HistoryThumbnailGenerator, RecordingMetadataStore,
+    RetentionPolicy,
 };
 use snapshotty_video::VideoEditorSessionStore;
 use std::collections::HashSet;
@@ -331,6 +332,72 @@ impl AppContext {
             L10n::set_language(current.general.language);
             self.logger.set_enabled(current.general.diagnostics_enabled);
             self.sync_config_toml();
+        }
+    }
+
+    /// Records a capture in the history, unless the user turned history off in Settings.
+    pub fn record_history(
+        &self,
+        path: &Path,
+        kind: CaptureHistoryType,
+        width: Option<u32>,
+        height: Option<u32>,
+        duration_seconds: Option<f64>,
+    ) -> Option<CaptureHistoryRecord> {
+        if !self.prefs().history.enabled {
+            return None;
+        }
+        match self
+            .history_store
+            .add_capture(path, kind, width, height, duration_seconds)
+        {
+            Ok(record) => Some(record),
+            Err(err) => {
+                tracing::warn!("history record failed: {err}");
+                None
+            }
+        }
+    }
+
+    /// Applies "keep for N days" and "maximum items" from Settings. Only history records, the
+    /// temporary captures they point to and orphaned thumbnails are removed; editor sessions (which
+    /// hold the preserved originals of edited files) are never touched.
+    pub fn run_history_retention(&self) {
+        let history = self.prefs().history;
+        let policy = RetentionPolicy {
+            history_enabled: history.enabled,
+            retention_days: history.retention_days,
+            max_count: history.max_count as usize,
+        };
+        match CaptureHistoryRetentionService.sweep_records(
+            &self.history_store,
+            &self.paths,
+            &policy,
+            chrono::Utc::now(),
+        ) {
+            Ok(report) => {
+                let removed = report.deleted_records_by_age
+                    + report.deleted_records_by_count
+                    + report.deleted_temp_files;
+                if removed > 0 {
+                    self.logger.log(
+                        DiagnosticLogLevel::Inf,
+                        DiagnosticLogCategory::System,
+                        &format!(
+                            "History retention removed {} record(s) and {} temporary file(s)",
+                            report.deleted_records_by_age + report.deleted_records_by_count,
+                            report.deleted_temp_files
+                        ),
+                        Some("history"),
+                    );
+                }
+            }
+            Err(err) => self.logger.log(
+                DiagnosticLogLevel::Wrn,
+                DiagnosticLogCategory::System,
+                &format!("History retention failed: {err}"),
+                Some("history"),
+            ),
         }
     }
 

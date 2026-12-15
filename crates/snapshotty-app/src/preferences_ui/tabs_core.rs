@@ -4,10 +4,9 @@ use super::sys_integration::{autostart_enabled, set_autostart, set_url_scheme_ha
 use super::ui_kit::{TabEnv, apply_theme, opts};
 use crate::state::AppAction;
 use snapshotty_config::{
-    AnnotateClipboardImageBehavior, AppearanceMode, ClipboardImageContentOption,
-    HistoryPanelPosition, ImageFormatOption, MagnifierSizeOption, MenuBarIconStyle,
-    MenuBarItemKind, QuickAccessAnimationStyle, QuickAccessPosition, RecordingOutputMode,
-    VideoFormat, VideoQuality,
+    AppearanceMode, ClipboardImageContentOption, ImageFormatOption, MagnifierSizeOption,
+    MenuBarIconStyle, MenuBarItemKind, QuickAccessAnimationStyle, QuickAccessPosition,
+    RecordingOutputMode, VideoFormat, VideoQuality,
 };
 use snapshotty_core::AppLanguage;
 
@@ -45,13 +44,6 @@ pub fn general(env: &TabEnv) -> gtk4::Box {
             p.general.appearance = v;
             apply_theme(&k_theme.ctx);
         },
-    );
-    k.switch_row(
-        &app_card,
-        "Liquid Glass surfaces",
-        Some("Translucent blurred HUD pills & panels"),
-        |p| p.general.use_liquid_glass,
-        |p, v| p.general.use_liquid_glass = v,
     );
     k.switch_row(
         &app_card,
@@ -508,21 +500,6 @@ pub fn annotate(env: &TabEnv) -> gtk4::Box {
     );
 
     let card = k.card(&page, Some("Annotation Studio Defaults"));
-    k.dropdown_row(
-        &card,
-        "Paste clipboard image behavior",
-        None,
-        opts(&[
-            (AnnotateClipboardImageBehavior::Ask, "Ask"),
-            (
-                AnnotateClipboardImageBehavior::LoadAutomatically,
-                "Load Automatically",
-            ),
-            (AnnotateClipboardImageBehavior::DoNothing, "Do Nothing"),
-        ]),
-        |p| p.annotate.clipboard_image_open_behavior,
-        |p, v| p.annotate.clipboard_image_open_behavior = v,
-    );
     k.switch_row(
         &card,
         "Remember last selected tool",
@@ -550,13 +527,6 @@ pub fn annotate(env: &TabEnv) -> gtk4::Box {
         None,
         |p| p.annotate.highlighter_text_snapping,
         |p, v| p.annotate.highlighter_text_snapping = v,
-    );
-    k.switch_row(
-        &card,
-        "Close window after dragging to drop",
-        None,
-        |p| p.annotate.close_after_drag,
-        |p, v| p.annotate.close_after_drag = v,
     );
 
     page
@@ -651,18 +621,6 @@ pub fn history(env: &TabEnv) -> gtk4::Box {
         None,
         |p| p.history.enabled,
         |p, v| p.history.enabled = v,
-    );
-    k.dropdown_row(
-        &card,
-        "Floating Panel Position",
-        None,
-        opts(&[
-            (HistoryPanelPosition::TopCenter, "Top Center"),
-            (HistoryPanelPosition::Center, "Center"),
-            (HistoryPanelPosition::BottomCenter, "Bottom Center"),
-        ]),
-        |p| p.history.floating_position,
-        |p, v| p.history.floating_position = v,
     );
     k.spin_row(
         &card,

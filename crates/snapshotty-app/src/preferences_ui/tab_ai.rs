@@ -19,13 +19,6 @@ pub fn ai(env: &TabEnv) -> gtk4::Box {
         |p| p.ocr_translate.ocr_success_notification,
         |p, v| p.ocr_translate.ocr_success_notification = v,
     );
-    k.switch_row(
-        &ocr_card,
-        "Detect clickable links in OCR results",
-        None,
-        |p| p.ocr_translate.ocr_link_detection,
-        |p, v| p.ocr_translate.ocr_link_detection = v,
-    );
     k.entry_row(
         &ocr_card,
         "OCR Engine / Model ID",

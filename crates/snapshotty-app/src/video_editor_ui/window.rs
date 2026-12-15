@@ -633,7 +633,7 @@ impl VideoEditorWindowManager {
                         match res {
                             Ok(out) => {
                                 let _ = fs::metadata(&out);
-                                let _ = ctx_d.history_store.add_capture(
+                                let _ = ctx_d.record_history(
                                     &out,
                                     CaptureHistoryType::Video,
                                     None,
