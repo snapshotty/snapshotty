@@ -17,10 +17,9 @@ use snapshotty_core::{
     CaptureKind, CaptureNamingContext, CaptureOutputNaming, Size, SnapshottyPaths,
 };
 use snapshotty_db::CaptureHistoryType;
-use snapshotty_media::{ForegroundCutoutService, ImageEncoder};
+use snapshotty_media::{ForegroundCutoutService, ImageEncoder, ImageEncoderSupport};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -93,7 +92,7 @@ impl AnnotateWindowManager {
         combine_extra: Vec<PathBuf>,
         _quick_access_id: Option<Uuid>,
     ) {
-        let img = match decode_image_file(&source_path) {
+        let file_img = match decode_image_file(&source_path) {
             Ok(i) => i,
             Err(err) => {
                 self.ctx.dispatch(AppAction::ShowToast {
@@ -105,11 +104,18 @@ impl AnnotateWindowManager {
             }
         };
 
+        // A saved session keeps the untouched original. Build on it: the file on disk may already
+        // contain the annotations, background and crop from an in-place save, and applying the saved
+        // edits to those pixels again would double them.
+        let session = self.ctx.annotation_sessions.load(&source_path);
+        let img = session
+            .as_ref()
+            .and_then(|s| image::load_from_memory(&s.original_image_data).ok())
+            .map_or(file_img, |i| i.to_rgba8());
+
         let mut state = AnnotateState::new(img);
-        if let Some(saved) = self.ctx.annotation_sessions.load(&source_path) {
-            state.effects = saved.canvas_effects;
-            state.crop_rect = saved.crop_rect;
-            state.annotations.extend(saved.annotations);
+        if let Some(saved) = session {
+            restore_session(&mut state, saved);
         }
         if !combine_extra.is_empty() {
             state.is_combine_mode = true;
@@ -202,20 +208,17 @@ impl AnnotateWindowManager {
                     return glib::Propagation::Stop;
                 }
                 if ctrl && key == gdk::Key::s {
-                    let _ = save_annotation_file(&ctx, &c, &sp, false);
+                    match save_annotation_file(&ctx, &c, &sp, false) {
+                        Ok(out) => toast(&ctx, "Saved annotated image", file_name(&out), false),
+                        Err(e) => toast(&ctx, "Save failed", Some(e.to_string()), true),
+                    }
                     return glib::Propagation::Stop;
                 }
                 if ctrl && key == gdk::Key::c {
                     if c.has_selection() {
                         c.copy_selection();
-                    } else if let Ok(img) = c.export_image()
-                        && let Ok(saved) = save_annotation_image_to(&ctx, &img, None)
-                    {
-                        let _ = SystemClipboard::copy_captured_image(
-                            &ctx,
-                            &saved,
-                            ctx.prefs().capture.clipboard_content,
-                        );
+                    } else {
+                        copy_export_to_clipboard(&ctx, &c);
                     }
                     return glib::Propagation::Stop;
                 }
@@ -327,8 +330,8 @@ impl AnnotateWindowManager {
                         let dyn_img = DynamicImage::ImageRgba8(src);
                         ForegroundCutoutService::extract_foreground(&dyn_img, Some(&models_dir))
                     },
-                    move |res| {
-                        if let Ok(cut) = res {
+                    move |res| match res {
+                        Ok(cut) => {
                             c2.mutate(ChangeKind::Base, |st| {
                                 st.original_source_image
                                     .get_or_insert_with(|| st.source_image.clone());
@@ -338,6 +341,7 @@ impl AnnotateWindowManager {
                                 st.effects.background = snapshotty_annotate::BackgroundStyle::None;
                             });
                         }
+                        Err(e) => toast(&c2.ctx, "Cutout failed", Some(e.to_string()), true),
                     },
                 );
             });
@@ -345,65 +349,43 @@ impl AnnotateWindowManager {
         {
             let c = core.clone();
             let ctx = self.ctx.clone();
-            copy_btn.connect_clicked(move |_| {
-                if let Ok(img) = c.export_image()
-                    && let Ok(tmp) = save_annotation_image_to(&ctx, &img, None)
-                {
-                    let ok = SystemClipboard::copy_captured_image(
-                        &ctx,
-                        &tmp,
-                        ctx.prefs().capture.clipboard_content,
-                    )
-                    .is_ok();
-                    ctx.dispatch(AppAction::ShowToast {
-                        title: if ok {
-                            "Copied annotated image".into()
-                        } else {
-                            "Copy failed".into()
-                        },
-                        body: None,
-                        is_error: !ok,
-                    });
-                }
-            });
+            copy_btn.connect_clicked(move |_| copy_export_to_clipboard(&ctx, &c));
         }
         {
             let c = core.clone();
             let ctx = self.ctx.clone();
             let pins = self.pin_manager.clone();
-            pin_btn.connect_clicked(move |_| {
-                if let Ok(img) = c.export_image()
-                    && let Ok(tmp) = save_annotation_image_to(&ctx, &img, None)
-                {
-                    let _ = pins.pin_image(&tmp);
+            pin_btn.connect_clicked(move |_| match export_temp_png(&ctx, &c) {
+                Ok(tmp) => {
+                    if let Err(e) = pins.pin_image(&tmp) {
+                        toast(&ctx, "Pin failed", Some(e.to_string()), true);
+                    }
                 }
+                Err(e) => toast(&ctx, "Pin failed", Some(e), true),
             });
         }
         {
             let c = core.clone();
             let ctx = self.ctx.clone();
             upload_btn.connect_clicked(move |_| {
-                if let Ok(img) = c.export_image()
-                    && let Ok(tmp) = save_annotation_image_to(&ctx, &img, None)
-                {
-                    let ctx_w = ctx.clone();
-                    let ctx_d = ctx.clone();
-                    run_blocking(
-                        move || upload_file_with_configured_provider(&ctx_w, &tmp),
-                        move |res| match res {
-                            Ok(up) => ctx_d.dispatch(AppAction::ShowToast {
-                                title: "Uploaded — link copied".into(),
-                                body: Some(up.public_url),
-                                is_error: false,
-                            }),
-                            Err(e) => ctx_d.dispatch(AppAction::ShowToast {
-                                title: "Upload failed".into(),
-                                body: Some(e.to_string()),
-                                is_error: true,
-                            }),
-                        },
-                    );
-                }
+                let tmp = match export_temp_png(&ctx, &c) {
+                    Ok(tmp) => tmp,
+                    Err(e) => {
+                        toast(&ctx, "Upload failed", Some(e), true);
+                        return;
+                    }
+                };
+                let ctx_w = ctx.clone();
+                let ctx_d = ctx.clone();
+                run_blocking(
+                    move || upload_file_with_configured_provider(&ctx_w, &tmp),
+                    move |res| match res {
+                        Ok(up) => {
+                            toast(&ctx_d, "Uploaded — link copied", Some(up.public_url), false)
+                        }
+                        Err(e) => toast(&ctx_d, "Upload failed", Some(e.to_string()), true),
+                    },
+                );
             });
         }
         {
@@ -465,6 +447,22 @@ fn persist_session(ctx: &AppContext, core: &EditorCore, source_path: &std::path:
         data.canvas_effects = st.effects.clone();
         data.crop_rect = st.crop_rect;
         data.annotations = st.annotations.clone();
+        data.image_adjustments = st.image_adjustments;
+        if st.has_subject_cutout
+            && let Some(cut) = &st.cutout_image
+        {
+            let mut cut_bytes = Vec::new();
+            if DynamicImage::ImageRgba8(cut.clone())
+                .write_to(
+                    &mut std::io::Cursor::new(&mut cut_bytes),
+                    image::ImageFormat::Png,
+                )
+                .is_ok()
+            {
+                data.is_cutout_applied = true;
+                data.cutout_image_data = Some(cut_bytes);
+            }
+        }
         let _ = ctx.annotation_sessions.persist(&data, source_path);
     }
 }
@@ -492,10 +490,107 @@ fn save_annotation_image_to(
             CaptureOutputNaming::make_unique_file_path(&dir, &stem, "png")
         }
     };
-    let dyn_img = DynamicImage::ImageRgba8(img.clone());
-    ImageEncoder::encode_to_file(&dyn_img, &dest, ImageFormatOption::Png, 0.95, 1.0, false)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    encode_image_to(img, &dest, ImageFormatOption::Png)?;
     Ok(dest)
+}
+
+fn encode_image_to(
+    img: &image::RgbaImage,
+    dest: &std::path::Path,
+    format: ImageFormatOption,
+) -> anyhow::Result<()> {
+    let dyn_img = DynamicImage::ImageRgba8(img.clone());
+    ImageEncoder::encode_to_file(&dyn_img, dest, format, 0.95, 1.0, false)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Where an in-place save writes and in which format: the source file itself when it is a format we
+/// can encode (so a `.jpg` stays a real JPEG), otherwise a new PNG next to it. A source is never
+/// overwritten with data in a different format.
+fn in_place_target(
+    source: &std::path::Path,
+    can_encode: impl Fn(ImageFormatOption) -> bool,
+) -> (PathBuf, ImageFormatOption) {
+    let ext = source
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let same_file = match ext.as_str() {
+        "png" => Some(ImageFormatOption::Png),
+        "jpg" | "jpeg" => Some(ImageFormatOption::Jpeg),
+        "webp" => Some(ImageFormatOption::Webp),
+        _ => None,
+    }
+    .filter(|f| can_encode(*f));
+    match same_file {
+        Some(format) => (source.to_path_buf(), format),
+        None => {
+            let dir = source.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let stem = source
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Annotated");
+            (
+                CaptureOutputNaming::make_unique_file_path(dir, std::path::Path::new(stem), "png"),
+                ImageFormatOption::Png,
+            )
+        }
+    }
+}
+
+/// Rebuilds the editor from a saved session on top of the original image.
+fn restore_session(state: &mut AnnotateState, saved: AnnotationSessionData) {
+    if saved.is_cutout_applied
+        && let Some(bytes) = &saved.cutout_image_data
+        && let Ok(cut) = image::load_from_memory(bytes)
+    {
+        let cut = cut.to_rgba8();
+        state
+            .original_source_image
+            .get_or_insert_with(|| state.source_image.clone());
+        state.cutout_image = Some(cut.clone());
+        state.has_subject_cutout = true;
+        state.source_image = cut;
+    }
+    state.effects = saved.canvas_effects;
+    state.crop_rect = saved.crop_rect;
+    state.image_adjustments = saved.image_adjustments;
+    state.annotations.extend(saved.annotations);
+}
+
+fn toast(ctx: &AppContext, title: &str, body: Option<String>, is_error: bool) {
+    ctx.dispatch(AppAction::ShowToast {
+        title: title.to_string(),
+        body,
+        is_error,
+    });
+}
+
+fn file_name(path: &std::path::Path) -> Option<String> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+}
+
+/// Renders the current result to a temporary PNG (for copy, pin and upload).
+fn export_temp_png(ctx: &AppContext, core: &EditorCore) -> Result<PathBuf, String> {
+    let img = core
+        .export_image()
+        .map_err(|e| format!("Could not render the image: {e}"))?;
+    save_annotation_image_to(ctx, &img, None)
+        .map_err(|e| format!("Could not save a temporary copy: {e}"))
+}
+
+fn copy_export_to_clipboard(ctx: &AppContext, core: &EditorCore) {
+    match export_temp_png(ctx, core).and_then(|tmp| {
+        SystemClipboard::copy_captured_image(ctx, &tmp, ctx.prefs().capture.clipboard_content)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }) {
+        Ok(()) => toast(ctx, "Copied annotated image", None, false),
+        Err(e) => toast(ctx, "Copy failed", Some(e), true),
+    }
 }
 
 fn save_annotation_file(
@@ -525,8 +620,13 @@ fn save_annotation_file(
     } else {
         source_path.to_path_buf()
     };
-    let out = save_annotation_image_to(ctx, &img, Some(&dest))?;
-    let _ = fs::metadata(&out);
+    let (dest, format) = if to_export {
+        (dest, ImageFormatOption::Png)
+    } else {
+        in_place_target(&dest, ImageEncoderSupport::can_encode)
+    };
+    encode_image_to(&img, &dest, format)?;
+    let out = dest;
     if let Ok(rec) = ctx.history_store.add_capture(
         &out,
         CaptureHistoryType::Screenshot,
@@ -542,4 +642,83 @@ fn save_annotation_file(
     }
     persist_session(ctx, core, &out);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all(_: ImageFormatOption) -> bool {
+        true
+    }
+
+    #[test]
+    fn in_place_save_keeps_the_real_format_of_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, format) in [
+            ("a.png", ImageFormatOption::Png),
+            ("b.JPG", ImageFormatOption::Jpeg),
+            ("c.jpeg", ImageFormatOption::Jpeg),
+            ("d.webp", ImageFormatOption::Webp),
+        ] {
+            let src = dir.path().join(name);
+            let (target, fmt) = in_place_target(&src, all);
+            assert_eq!(target, src, "{name} is saved in place");
+            assert_eq!(fmt, format, "{name}");
+        }
+    }
+
+    #[test]
+    fn unsupported_sources_are_never_overwritten_with_other_data() {
+        let dir = tempfile::tempdir().unwrap();
+        // A format we cannot encode (or an unknown one) becomes a new PNG next to the source.
+        for name in ["photo.heic", "shot.bmp", "noext"] {
+            let src = dir.path().join(name);
+            let (target, fmt) = in_place_target(&src, |f| f == ImageFormatOption::Png);
+            assert_ne!(target, src, "{name}");
+            assert_eq!(fmt, ImageFormatOption::Png);
+            assert_eq!(target.extension().and_then(|e| e.to_str()), Some("png"));
+            assert_eq!(target.parent(), Some(dir.path()));
+        }
+        // A webp the platform cannot encode falls back the same way, and never clobbers an
+        // existing sibling PNG.
+        std::fs::write(dir.path().join("pic.png"), b"x").unwrap();
+        let src = dir.path().join("pic.webp");
+        let (target, fmt) = in_place_target(&src, |f| f == ImageFormatOption::Png);
+        assert_eq!(fmt, ImageFormatOption::Png);
+        assert_ne!(target, dir.path().join("pic.png"));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn reopening_restores_edits_on_the_original_not_the_flattened_file() {
+        use snapshotty_annotate::{BackgroundStyle, GradientPreset};
+        let original = image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 20, 30, 255]));
+        let mut state = AnnotateState::new(original.clone());
+
+        let cutout = image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 0, 0, 255]));
+        let mut cut_bytes = Vec::new();
+        DynamicImage::ImageRgba8(cutout.clone())
+            .write_to(
+                &mut std::io::Cursor::new(&mut cut_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let mut saved = AnnotationSessionData::new(Vec::new());
+        saved.is_cutout_applied = true;
+        saved.cutout_image_data = Some(cut_bytes);
+        saved.canvas_effects.background = BackgroundStyle::Gradient(GradientPreset::default());
+        saved.canvas_effects.padding = 12.0;
+        saved.crop_rect = Some(snapshotty_core::Rect::new(1.0, 2.0, 20.0, 10.0));
+        let annotations_before = state.annotations.len();
+
+        restore_session(&mut state, saved);
+
+        assert_eq!(state.original_source_image.as_ref(), Some(&original));
+        assert_eq!(state.source_image, cutout);
+        assert!(state.has_subject_cutout);
+        assert_eq!(state.effects.padding, 12.0);
+        assert!(state.crop_rect.is_some());
+        assert_eq!(state.annotations.len(), annotations_before);
+    }
 }
