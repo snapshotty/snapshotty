@@ -613,12 +613,10 @@ impl ScreenRecordingManager {
                 .unwrap_or_else(|| self.ctx.paths.captures_dir());
             (dir, false)
         } else if !active.req.is_cli_session && prefs.capture.after_capture.recording.save {
-            let configured = prefs.general.export_location.trim();
-            let dir = if configured.is_empty() {
-                self.ctx.paths.default_recording_export_dir()
-            } else {
-                PathBuf::from(configured)
-            };
+            let dir = self
+                .ctx
+                .paths
+                .export_dir_for(&prefs.general.export_location, true);
             (dir, true)
         } else {
             (self.ctx.paths.captures_dir(), false)

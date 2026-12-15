@@ -43,14 +43,14 @@ impl VideoEditorWindowManager {
         mgr
     }
 
-    pub fn open_file(self: &Rc<Self>, path: Option<PathBuf>, _quick_access_id: Option<Uuid>) {
+    pub fn open_file(self: &Rc<Self>, path: Option<PathBuf>, quick_access_id: Option<Uuid>) {
         if let Some(p) = path {
             let key = p.to_string_lossy().into_owned();
             if let Some(existing) = self.windows.borrow().get(&key) {
                 existing.present();
                 return;
             }
-            self.launch_editor(p);
+            self.launch_editor(p, quick_access_id);
         } else {
             let dialog = gtk4::FileDialog::builder()
                 .title("Open Video or GIF to Edit")
@@ -63,14 +63,14 @@ impl VideoEditorWindowManager {
                     if let Ok(file) = res
                         && let Some(p) = file.path()
                     {
-                        this.launch_editor(p);
+                        this.launch_editor(p, quick_access_id);
                     }
                 },
             );
         }
     }
 
-    fn launch_editor(self: &Rc<Self>, path: PathBuf) {
+    fn launch_editor(self: &Rc<Self>, path: PathBuf, quick_access_id: Option<Uuid>) {
         let ed_state = match VideoEditorState::open(&path, Some(&self.ctx.paths)) {
             Ok(s) => s,
             Err(err) => {
@@ -97,6 +97,11 @@ impl VideoEditorWindowManager {
             .build();
         win.add_css_class("snapshotty-panel");
 
+        let qa_id = quick_access_id;
+        if let Some(id) = qa_id {
+            self.ctx
+                .dispatch(AppAction::QuickAccessEditing { id, editing: true });
+        }
         let state = Arc::new(Mutex::new(ed_state));
         let preview = Rc::new(PreviewEngine::new());
         let audio = Rc::new(RefCell::new(AudioPreview::new(&path)));
@@ -563,6 +568,10 @@ impl VideoEditorWindowManager {
                                     g.editing_source_path = new_source;
                                     g.mark_as_saved();
                                 }
+                                if let Some(id) = qa_id {
+                                    let path = lock_state(&s_done).editing_source_path.clone();
+                                    ctx_d.dispatch(AppAction::QuickAccessRefresh { id, path });
+                                }
                                 ctx_d.dispatch(AppAction::ShowToast {
                                     title: "Saved video in place".into(),
                                     body: None,
@@ -599,11 +608,7 @@ impl VideoEditorWindowManager {
                 run_blocking(
                     move || -> anyhow::Result<PathBuf> {
                         let g = snapshot;
-                        let dir = if prefs.general.export_location.trim().is_empty() {
-                            paths.default_recording_export_dir()
-                        } else {
-                            PathBuf::from(prefs.general.export_location.trim())
-                        };
+                        let dir = paths.export_dir_for(&prefs.general.export_location, true);
                         SnapshottyPaths::ensure_dir(&dir)?;
                         let ext = if g.is_gif { "gif" } else { "mp4" };
                         let naming = CaptureNamingContext {
@@ -695,7 +700,11 @@ impl VideoEditorWindowManager {
             let mgr_weak = self.self_weak.borrow().clone();
             let k = key.clone();
             let au = audio.clone();
+            let ctx_close = self.ctx.clone();
             win.connect_close_request(move |_| {
+                if let Some(id) = quick_access_id {
+                    ctx_close.dispatch(AppAction::QuickAccessEditing { id, editing: false });
+                }
                 pa_alive.set(false);
                 if let Some(a) = au.borrow_mut().as_mut() {
                     a.pause();

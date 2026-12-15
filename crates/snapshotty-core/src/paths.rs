@@ -162,10 +162,55 @@ impl SnapshottyPaths {
             .join("Snapshotty")
     }
 
+    /// Where saved captures go: the folder chosen in Settings, or the default folder for the kind
+    /// of capture (Pictures for images, Videos for recordings) when none is configured.
+    ///
+    /// Every "save to the export folder" action uses this, so a recording lands in the same place
+    /// no matter which window saved it.
+    pub fn export_dir_for(&self, configured: &str, is_video: bool) -> PathBuf {
+        let configured = configured.trim();
+        if !configured.is_empty() {
+            PathBuf::from(configured)
+        } else if is_video {
+            self.default_recording_export_dir()
+        } else {
+            self.default_export_dir()
+        }
+    }
+
     pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
         if !path.exists() {
             std::fs::create_dir_all(path)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod export_dir_tests {
+    use super::*;
+
+    fn paths() -> SnapshottyPaths {
+        SnapshottyPaths::from_roots("/c".into(), "/d".into(), "/s".into())
+    }
+
+    #[test]
+    fn configured_folder_wins_for_images_and_videos() {
+        let p = paths();
+        assert_eq!(
+            p.export_dir_for(" /srv/shots ", false),
+            PathBuf::from("/srv/shots")
+        );
+        assert_eq!(
+            p.export_dir_for("/srv/shots", true),
+            PathBuf::from("/srv/shots")
+        );
+    }
+
+    #[test]
+    fn empty_setting_falls_back_to_the_folder_for_the_kind() {
+        let p = paths();
+        assert_eq!(p.export_dir_for("  ", false), p.default_export_dir());
+        assert_eq!(p.export_dir_for("", true), p.default_recording_export_dir());
     }
 }

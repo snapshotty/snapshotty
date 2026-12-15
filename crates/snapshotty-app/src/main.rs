@@ -438,6 +438,12 @@ fn main() {
                                 );
                             }
                         }
+                        AppAction::QuickAccessEditing { id, editing } => {
+                            qa_c.mark_editing(id, editing);
+                        }
+                        AppAction::QuickAccessRefresh { id, path } => {
+                            qa_c.refresh_card(id, path);
+                        }
                         AppAction::PostCaptureCompleted {
                             path,
                             is_video,

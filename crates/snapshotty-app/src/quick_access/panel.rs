@@ -812,6 +812,15 @@ impl QuickAccessController {
         self.sync_visibility();
     }
 
+    /// Points a card at the file an editor just rewrote and reloads its preview and size line.
+    pub fn refresh_card(self: &Rc<Self>, id: Uuid, path: PathBuf) {
+        let Some(card) = self.find_card(id) else {
+            return;
+        };
+        card.state.borrow_mut().path = path;
+        self.load_preview(&card);
+    }
+
     pub fn toggle_collapse_to_edge(self: &Rc<Self>) {
         if self.collapsed.get() {
             self.expand();
@@ -1689,21 +1698,18 @@ impl QuickAccessController {
     fn action_save_or_open(self: &Rc<Self>, card: &Rc<QuickAccessCard>) {
         let (path, is_video) = {
             let st = card.state.borrow();
-            (st.path.clone(), st.is_video)
+            // GIFs are recordings: they are saved next to videos, as the recorder does.
+            (st.path.clone(), st.is_video || st.is_gif)
         };
         let prefs = self.ctx.prefs();
         if !TempCaptureManager::is_temp_file(&path, &self.ctx.paths) {
             AppContext::reveal_in_file_manager(&path);
             return;
         }
-        let configured = prefs.general.export_location.trim().to_string();
-        let export_dir = if is_video {
-            self.ctx.paths.default_recording_export_dir()
-        } else if configured.is_empty() {
-            self.ctx.paths.default_export_dir()
-        } else {
-            PathBuf::from(configured)
-        };
+        let export_dir = self
+            .ctx
+            .paths
+            .export_dir_for(&prefs.general.export_location, is_video);
         match TempCaptureManager::save_to_export_location(&path, &export_dir, &self.ctx.paths) {
             Ok(new_path) => {
                 sync_history_after_change(&self.ctx, &path, &new_path);

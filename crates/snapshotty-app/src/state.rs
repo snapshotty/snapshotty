@@ -86,6 +86,16 @@ pub enum AppAction {
         path: Option<PathBuf>,
         quick_access_id: Option<Uuid>,
     },
+    /// An editor opened from (or closed for) a Quick Access card: hold the card while editing.
+    QuickAccessEditing {
+        id: Uuid,
+        editing: bool,
+    },
+    /// The file behind a Quick Access card was rewritten by an editor: reload its preview.
+    QuickAccessRefresh {
+        id: Uuid,
+        path: PathBuf,
+    },
     OpenCloudUploads,
     ToggleHistory,
     ToggleShortcutOverlay,

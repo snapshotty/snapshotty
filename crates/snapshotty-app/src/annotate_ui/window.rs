@@ -90,7 +90,7 @@ impl AnnotateWindowManager {
         self: &Rc<Self>,
         source_path: PathBuf,
         combine_extra: Vec<PathBuf>,
-        _quick_access_id: Option<Uuid>,
+        quick_access_id: Option<Uuid>,
     ) {
         let file_img = match decode_image_file(&source_path) {
             Ok(i) => i,
@@ -126,6 +126,11 @@ impl AnnotateWindowManager {
             state.is_combine_mode = true;
         }
 
+        let qa_id = quick_access_id;
+        if let Some(id) = qa_id {
+            self.ctx
+                .dispatch(AppAction::QuickAccessEditing { id, editing: true });
+        }
         let core = EditorCore::new(self.ctx.clone(), state, Some(source_path.clone()));
         for extra_p in &combine_extra {
             let _ = core.add_embedded_image_file(extra_p, None);
@@ -214,7 +219,12 @@ impl AnnotateWindowManager {
                 }
                 if ctrl && key == gdk::Key::s {
                     match save_annotation_file(&ctx, &c, &sp, false) {
-                        Ok(out) => toast(&ctx, "Saved annotated image", file_name(&out), false),
+                        Ok(out) => {
+                            toast(&ctx, "Saved annotated image", file_name(&out), false);
+                            if let Some(id) = qa_id {
+                                ctx.dispatch(AppAction::QuickAccessRefresh { id, path: out });
+                            }
+                        }
                         Err(e) => toast(&ctx, "Save failed", Some(e.to_string()), true),
                     }
                     return glib::Propagation::Stop;
@@ -254,7 +264,13 @@ impl AnnotateWindowManager {
             let ctx = self.ctx.clone();
             let sp = source_path.to_path_buf();
             win.connect_close_request(move |_| {
-                persist_session(&ctx, &c, &sp);
+                // A window that was only looked at must not leave a session (a full PNG) behind.
+                if c.dirty.get() {
+                    persist_session(&ctx, &c, &sp);
+                }
+                if let Some(id) = quick_access_id {
+                    ctx.dispatch(AppAction::QuickAccessEditing { id, editing: false });
+                }
                 if let Some(m) = mgr_weak.as_ref().and_then(|w| w.upgrade()) {
                     m.windows.borrow_mut().remove(&k);
                 }
@@ -607,11 +623,9 @@ fn save_annotation_file(
     let img = core.export_image()?;
     let dest = if to_export {
         let prefs = ctx.prefs();
-        let dir = if prefs.general.export_location.trim().is_empty() {
-            ctx.paths.default_export_dir()
-        } else {
-            PathBuf::from(prefs.general.export_location.trim())
-        };
+        let dir = ctx
+            .paths
+            .export_dir_for(&prefs.general.export_location, false);
         SnapshottyPaths::ensure_dir(&dir)?;
         let stem = source_path
             .file_stem()

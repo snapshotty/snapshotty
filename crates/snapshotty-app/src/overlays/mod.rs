@@ -95,12 +95,8 @@ pub fn save_screenshot_image(
         format = ImageFormatOption::Png;
     }
     let dir = if to_export {
-        let configured = prefs.general.export_location.trim();
-        if configured.is_empty() {
-            ctx.paths.default_export_dir()
-        } else {
-            PathBuf::from(configured)
-        }
+        ctx.paths
+            .export_dir_for(&prefs.general.export_location, false)
     } else {
         ctx.paths.captures_dir()
     };
