@@ -170,6 +170,9 @@ struct ActiveSession {
     timeline: RecordingPauseTimeline,
     staging_dir: PathBuf,
     raw_video_path: PathBuf,
+    /// The raw file is a fragmented MP4/MOV (playable after a crash) that has to be remuxed into a
+    /// normal file with the index up front when the recording ends.
+    fragmented: bool,
     backend: Option<CaptureBackendHandle>,
     stop_flag: Arc<AtomicBool>,
     telemetry: Arc<Mutex<TelemetryState>>,
@@ -317,6 +320,10 @@ impl ScreenRecordingManager {
             mic_source.as_deref(),
         )?;
 
+        let fragmented = matches!(
+            backend,
+            CaptureBackendHandle::GStreamer { .. } | CaptureBackendHandle::FfmpegProcess { .. }
+        );
         let stop_flag = Arc::new(AtomicBool::new(false));
         let telemetry = Arc::new(Mutex::new(TelemetryState {
             mouse_samples: Vec::with_capacity(512),
@@ -452,6 +459,7 @@ impl ScreenRecordingManager {
             timeline,
             staging_dir,
             raw_video_path,
+            fragmented,
             backend: Some(backend),
             stop_flag,
             telemetry,
@@ -690,6 +698,12 @@ impl ScreenRecordingManager {
                     kept()
                 );
             }
+            if active.fragmented
+                && let Err(err) = super::recovery::finalize_fragmented(&active.raw_video_path)
+            {
+                // The fragmented file plays fine; it just lacks the index up front.
+                tracing::warn!("could not finalize the fragmented recording: {err:#}");
+            }
             move_or_copy(&active.raw_video_path, &dest_path)
                 .with_context(|| format!("Could not save the recording. {}", kept()))?;
         }
@@ -855,7 +869,27 @@ impl ScreenRecordingManager {
         })
     }
 
+    /// The staging folder of the recording in progress, if any.
+    pub fn active_staging_dir(&self) -> Option<PathBuf> {
+        self.session
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|s| s.staging_dir.clone())
+    }
+
+    /// Discards the recording, deleting the footage (used by Restart, which replaces it at once).
     pub fn cancel_and_delete(&self) -> Result<()> {
+        self.discard_recording(false)
+    }
+
+    /// Discards the recording and moves the footage to the system Trash, so a mistaken Discard can
+    /// still be undone from the file manager.
+    pub fn cancel_and_trash(&self) -> Result<()> {
+        self.discard_recording(true)
+    }
+
+    fn discard_recording(&self, to_trash: bool) -> Result<()> {
         // Discarding the footage cancels an automation that was waiting for it.
         self.ctx.automation_capture.abandon_recording();
         let mut active = {
@@ -878,10 +912,12 @@ impl ScreenRecordingManager {
             for handle in a.worker_handles.drain(..) {
                 let _ = handle.join();
             }
-            let _ = TempCaptureManager::delete_recording_processing_directory(
-                &a.staging_dir,
-                &self.ctx.paths,
-            );
+            if !(to_trash && super::recovery::trash_path(&a.staging_dir).is_ok()) {
+                let _ = TempCaptureManager::delete_recording_processing_directory(
+                    &a.staging_dir,
+                    &self.ctx.paths,
+                );
+            }
         }
         self.display.hide_recording_mask();
         self.ctx.is_recording.store(false, Ordering::SeqCst);
@@ -1124,9 +1160,11 @@ fn build_gstreamer_pipeline(
             fps * 2
         )
     };
+    // Fragmented output stays playable if the app dies mid-recording; the recorder remuxes it into
+    // a normal file with the index up front when the recording ends.
     let mux = match req.format {
-        VideoFormat::Mov => "qtmux",
-        VideoFormat::Mp4 => "mp4mux faststart=true",
+        VideoFormat::Mov => "qtmux fragment-duration=1000",
+        VideoFormat::Mp4 => "mp4mux fragment-duration=1000",
     };
 
     let left = (req.rect.x - desktop_bounds.x).round().max(0.0) as i32;
@@ -1246,9 +1284,14 @@ fn spawn_ffmpeg_recorder(
     if audio_inputs > 0 {
         cmd.args(["-c:a", "aac", "-b:a", "160k"]);
     }
-    if req.format == VideoFormat::Mp4 {
-        cmd.args(["-movflags", "+faststart"]);
-    }
+    // Fragmented, flushed output stays playable if the app dies mid-recording; the recorder remuxes
+    // it into a normal file with the index up front when the recording ends.
+    cmd.args([
+        "-movflags",
+        "+frag_keyframe+empty_moov+default_base_moof",
+        "-flush_packets",
+        "1",
+    ]);
     cmd.arg(out_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -1330,7 +1373,7 @@ fn move_or_copy(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_first_video_frame(video_path: &Path) -> Option<image::RgbaImage> {
+pub(crate) fn extract_first_video_frame(video_path: &Path) -> Option<image::RgbaImage> {
     let tmp = std::env::temp_dir().join(format!("snapshotty-thumb-{}.png", Uuid::new_v4()));
     let status = Command::new("ffmpeg")
         .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])

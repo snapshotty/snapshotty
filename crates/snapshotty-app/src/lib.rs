@@ -10,6 +10,7 @@ pub mod onboarding_ui;
 pub mod overlays;
 pub mod preferences_ui;
 pub mod quick_access;
+pub mod recovery_ui;
 pub mod state;
 pub mod translation;
 pub mod tray;

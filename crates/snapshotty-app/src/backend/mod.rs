@@ -9,6 +9,7 @@ pub mod display_capture;
 pub mod gnome_screencast;
 pub mod hotkeys_clipboard;
 pub mod recorder;
+pub mod recovery;
 
 pub use display_capture::{DisplayBackend, SmartElementHit};
 pub use hotkeys_clipboard::{

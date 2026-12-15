@@ -225,6 +225,9 @@ fn main() {
             });
         }
 
+        // Footage of a recording that was cut short by a crash or a kill is offered back.
+        snapshotty_app::recovery_ui::check_for_stranded_recordings(ctx.clone(), recorder.clone());
+
         // An out-of-date GNOME extension keeps running after an app update (and old copies lack the
         // caller check), so say so once per bundled version.
         if snapshotty_app::preferences_ui::sys_integration::is_gnome() {
@@ -361,7 +364,7 @@ fn main() {
                             let rec_w = rec_c.clone();
                             let ov = overlays_c.clone();
                             run_blocking(
-                                move || rec_w.cancel_and_delete().map_err(|e| e.to_string()),
+                                move || rec_w.cancel_and_trash().map_err(|e| e.to_string()),
                                 move |res| {
                                     if let Err(msg) = res {
                                         ov.show_toast(
