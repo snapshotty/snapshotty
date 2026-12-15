@@ -26,7 +26,7 @@ pub use redaction::{
     VisualRedactionDetector,
 };
 pub use translation::{
-    BlockTranslationOutput, RemoteBlockTranslator, RemoteTranslationProvider,
-    TranslationEngineResolver, TranslationEngineSelection, TranslationLanguage, TranslationResult,
-    TranslationTextSegments,
+    BlockTranslationOutput, PUBLIC_SERVICE_HOST, PublicFallback, RemoteBlockTranslator,
+    RemoteTranslationProvider, TranslationEngineResolver, TranslationEngineSelection,
+    TranslationLanguage, TranslationResult, TranslationTextSegments,
 };

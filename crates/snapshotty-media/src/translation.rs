@@ -396,20 +396,56 @@ impl<'a> RemoteBlockTranslator<'a> {
     }
 }
 
+/// Whether the built-in engine may send text to a public web service when no local engine exists.
+/// Text from screenshots can be sensitive, so the default is [`PublicFallback::Denied`]: callers
+/// must opt in after the user agreed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PublicFallback {
+    #[default]
+    Denied,
+    Allowed,
+}
+
+/// Host of the public translation service used as the built-in engine's last resort.
+pub const PUBLIC_SERVICE_HOST: &str = "api.mymemory.translated.net";
+
+/// Largest text (in characters) one request to the public service may carry.
+const PUBLIC_MAX_CHARS: usize = 450;
+
 /// Resolves and runs line-by-line or paragraph-preserving translation.
 ///
-/// Builtin Linux path: checks local `argos-translate`, `trans`, or LibreTranslate
-/// on `127.0.0.1:5000` first, then falls back to public Lingva / MyMemory HTTPS APIs.
+/// Builtin Linux path: checks local `argos-translate`, `trans`, or LibreTranslate on
+/// `127.0.0.1:5000` first. Only when none exists and the caller passed
+/// [`PublicFallback::Allowed`] does it use the public MyMemory HTTPS API.
 /// Never silently falls back from `Builtin` to a custom OpenAI endpoint.
 pub struct TranslationEngineResolver;
 
 impl TranslationEngineResolver {
+    /// Translates with the public fallback denied.
     pub fn translate_lines(
         lines: &[String],
         target_lang: &str,
         engine: &TranslationEngineSelection,
         custom_models: &[CustomOcrModel],
         api_key: Option<&str>,
+    ) -> MediaResult<Vec<String>> {
+        Self::translate_lines_with(
+            lines,
+            target_lang,
+            engine,
+            custom_models,
+            api_key,
+            PublicFallback::Denied,
+        )
+    }
+
+    pub fn translate_lines_with(
+        lines: &[String],
+        target_lang: &str,
+        engine: &TranslationEngineSelection,
+        custom_models: &[CustomOcrModel],
+        api_key: Option<&str>,
+        public: PublicFallback,
     ) -> MediaResult<Vec<String>> {
         if lines.is_empty() {
             return Ok(Vec::new());
@@ -431,17 +467,36 @@ impl TranslationEngineResolver {
             }
             TranslationEngineSelection::Builtin => {
                 // Strictly Builtin local/public backends; never consult `custom_models`.
-                Self::translate_lines_builtin(lines, target_lang)
+                Self::translate_lines_builtin(lines, target_lang, public)
             }
         }
     }
 
+    /// Translates with the public fallback denied.
     pub fn translate_text(
         text: &str,
         target_lang: &str,
         engine: &TranslationEngineSelection,
         custom_models: &[CustomOcrModel],
         api_key: Option<&str>,
+    ) -> MediaResult<TranslationResult> {
+        Self::translate_text_with(
+            text,
+            target_lang,
+            engine,
+            custom_models,
+            api_key,
+            PublicFallback::Denied,
+        )
+    }
+
+    pub fn translate_text_with(
+        text: &str,
+        target_lang: &str,
+        engine: &TranslationEngineSelection,
+        custom_models: &[CustomOcrModel],
+        api_key: Option<&str>,
+        public: PublicFallback,
     ) -> MediaResult<TranslationResult> {
         let segments = TranslationTextSegments::new(text);
         if segments.is_empty() {
@@ -456,8 +511,14 @@ impl TranslationEngineResolver {
         }
 
         let input_lines = segments.translatable_texts();
-        let translated_lines =
-            Self::translate_lines(&input_lines, target_lang, engine, custom_models, api_key)?;
+        let translated_lines = Self::translate_lines_with(
+            &input_lines,
+            target_lang,
+            engine,
+            custom_models,
+            api_key,
+            public,
+        )?;
         let rebuilt = segments.rebuilt(&translated_lines);
         let engine_label = match engine {
             TranslationEngineSelection::Builtin => "builtin".to_string(),
@@ -475,40 +536,162 @@ impl TranslationEngineResolver {
         })
     }
 
-    fn translate_lines_builtin(lines: &[String], target_lang: &str) -> MediaResult<Vec<String>> {
+    fn translate_lines_builtin(
+        lines: &[String],
+        target_lang: &str,
+        public: PublicFallback,
+    ) -> MediaResult<Vec<String>> {
         let normalized_target = normalize_target_lang(target_lang);
-        let mut results = Vec::with_capacity(lines.len());
 
         // Check local backends first: LibreTranslate (127.0.0.1:5000), trans, argos-translate
         let use_libretranslate = probe_local_libretranslate();
         let has_trans = command_exists("trans");
         let has_argos = command_exists("argos-translate");
 
-        for line in lines {
-            if line.trim().is_empty() {
-                results.push(line.clone());
-                continue;
-            }
+        let local = |line: &str| -> Option<String> {
             if use_libretranslate
                 && let Ok(tr) = translate_via_libretranslate(line, &normalized_target)
             {
-                results.push(tr);
-                continue;
+                return Some(tr);
             }
             if has_trans && let Ok(tr) = translate_via_trans_cli(line, &normalized_target) {
-                results.push(tr);
-                continue;
+                return Some(tr);
             }
             if has_argos && let Ok(tr) = translate_via_argos_cli(line, &normalized_target) {
-                results.push(tr);
+                return Some(tr);
+            }
+            None
+        };
+        let remote = |text: &str| translate_via_public_https(text, &normalized_target);
+        translate_builtin_core(lines, public, &local, &remote)
+    }
+}
+
+/// Built-in translation: local engines first, then (only if allowed) the public service, batched.
+/// The engines are injected so the policy and batching are testable without a network.
+fn translate_builtin_core(
+    lines: &[String],
+    public: PublicFallback,
+    local: &dyn Fn(&str) -> Option<String>,
+    remote: &dyn Fn(&str) -> MediaResult<String>,
+) -> MediaResult<Vec<String>> {
+    let mut results: Vec<Option<String>> = vec![None; lines.len()];
+    let mut pending: Vec<usize> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim().is_empty() {
+            results[i] = Some(line.clone());
+        } else if let Some(tr) = local(line) {
+            results[i] = Some(tr);
+        } else {
+            pending.push(i);
+        }
+    }
+    if !pending.is_empty() {
+        if public == PublicFallback::Denied {
+            return Err(MediaError::PublicTranslationNotAllowed);
+        }
+        let texts: Vec<String> = pending.iter().map(|&i| lines[i].clone()).collect();
+        let translated = translate_public_batched(&texts, remote)?;
+        for (index, tr) in pending.into_iter().zip(translated) {
+            results[index] = Some(tr);
+        }
+    }
+    Ok(results.into_iter().map(Option::unwrap_or_default).collect())
+}
+
+/// Groups consecutive lines so each request stays under `max_chars` (joined with newlines).
+/// A line longer than `max_chars` is its own group.
+fn plan_public_chunks(lines: &[String], max_chars: usize) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_len = 0usize;
+    for (i, line) in lines.iter().enumerate() {
+        let len = line.chars().count();
+        let added = if current.is_empty() { len } else { len + 1 };
+        if !current.is_empty() && current_len + added > max_chars {
+            groups.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        current_len += if current.is_empty() { len } else { len + 1 };
+        current.push(i);
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+/// Splits an over-long line at whitespace into pieces of at most `max_chars` characters.
+fn split_long_line(line: &str, max_chars: usize) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut current = String::new();
+    for word in line.split_whitespace() {
+        let word_len = word.chars().count();
+        if !current.is_empty() && current.chars().count() + 1 + word_len > max_chars {
+            pieces.push(std::mem::take(&mut current));
+        }
+        // A single word longer than the limit is cut hard.
+        let mut rest = word;
+        while rest.chars().count() > max_chars {
+            let cut = rest
+                .char_indices()
+                .nth(max_chars)
+                .map_or(rest.len(), |(i, _)| i);
+            if !current.is_empty() {
+                pieces.push(std::mem::take(&mut current));
+            }
+            pieces.push(rest[..cut].to_string());
+            rest = &rest[cut..];
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(rest);
+    }
+    if !current.is_empty() {
+        pieces.push(current);
+    }
+    pieces
+}
+
+/// Translates through the public service with as few requests as possible. Lines are batched; if the
+/// service does not return one line per input line, that batch is redone line by line.
+fn translate_public_batched(
+    texts: &[String],
+    remote: &dyn Fn(&str) -> MediaResult<String>,
+) -> MediaResult<Vec<String>> {
+    let single = |line: &str| -> MediaResult<String> {
+        if line.chars().count() <= PUBLIC_MAX_CHARS {
+            return remote(line);
+        }
+        let parts = split_long_line(line, PUBLIC_MAX_CHARS)
+            .iter()
+            .map(|p| remote(p))
+            .collect::<MediaResult<Vec<_>>>()?;
+        Ok(parts.join(" "))
+    };
+    let mut out = vec![String::new(); texts.len()];
+    for group in plan_public_chunks(texts, PUBLIC_MAX_CHARS) {
+        if group.len() > 1 {
+            let joined = group
+                .iter()
+                .map(|&i| texts[i].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let translated = remote(&joined)?;
+            let parts: Vec<&str> = translated.split('\n').collect();
+            if parts.len() == group.len() {
+                for (&i, part) in group.iter().zip(parts) {
+                    out[i] = part.trim().to_string();
+                }
                 continue;
             }
-            let tr = translate_via_public_https(line, &normalized_target)?;
-            results.push(tr);
         }
-
-        Ok(results)
+        for &i in &group {
+            out[i] = single(&texts[i])?;
+        }
     }
+    Ok(out)
 }
 
 fn normalize_target_lang(target: &str) -> String {
@@ -530,7 +713,7 @@ fn command_exists(bin: &str) -> bool {
 }
 
 fn probe_local_libretranslate() -> bool {
-    let agent = ureq::AgentBuilder::new()
+    let agent = snapshotty_core::http::agent_builder()
         .timeout_connect(Duration::from_millis(250))
         .timeout_read(Duration::from_millis(400))
         .build();
@@ -538,7 +721,7 @@ fn probe_local_libretranslate() -> bool {
 }
 
 fn translate_via_libretranslate(text: &str, target: &str) -> MediaResult<String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = snapshotty_core::http::agent_builder()
         .timeout_connect(Duration::from_secs(2))
         .timeout_read(Duration::from_secs(15))
         .build();
@@ -611,52 +794,54 @@ fn translate_via_argos_cli(text: &str, target: &str) -> MediaResult<String> {
     }
 }
 
+/// Request URL for the public service. The source language is auto-detected: guessing it (as an
+/// earlier version did) returned non-Latin text unchanged.
+fn public_translation_url(text: &str, target: &str) -> String {
+    format!(
+        "https://{PUBLIC_SERVICE_HOST}/get?q={}&langpair=Autodetect%7C{}",
+        percent_encode_component(text),
+        percent_encode_component(target)
+    )
+}
+
+/// Extracts the translation from a public-service reply. The service reports its own errors (such as
+/// "query length limit exceeded") inside an HTTP 200 reply, via `responseStatus`.
+fn parse_public_translation(val: &serde_json::Value) -> MediaResult<String> {
+    let status = val.get("responseStatus").and_then(|s| {
+        s.as_u64()
+            .or_else(|| s.as_str().and_then(|t| t.parse::<u64>().ok()))
+    });
+    if let Some(code) = status
+        && code != 200
+    {
+        let details = val
+            .get("responseDetails")
+            .and_then(|d| d.as_str())
+            .unwrap_or("request rejected");
+        return Err(MediaError::TranslationFailed(format!(
+            "{PUBLIC_SERVICE_HOST} answered {code}: {details}"
+        )));
+    }
+    val.get("responseData")
+        .and_then(|d| d.get("translatedText"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| MediaError::InvalidResponse("missing translatedText".to_string()))
+}
+
 fn translate_via_public_https(text: &str, target: &str) -> MediaResult<String> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = snapshotty_core::http::agent_builder()
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(20))
         .build();
-    let encoded = percent_encode_component(text);
-    let target_enc = percent_encode_component(target);
-
-    // 1. Lingva public HTTPS API
-    let lingva_url = format!("https://lingva.ml/api/v1/auto/{target_enc}/{encoded}");
-    if let Ok(resp) = agent.get(&lingva_url).call()
-        && let Ok(val) = resp.into_json::<serde_json::Value>()
-        && let Some(tr) = val.get("translation").and_then(|v| v.as_str())
-    {
-        let trimmed = tr.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
-    }
-
-    // 2. MyMemory public HTTPS API
-    let source_hint = if target.eq_ignore_ascii_case("en") {
-        "es"
-    } else {
-        "en"
-    };
-    let mymemory_url = format!(
-        "https://api.mymemory.translated.net/get?q={encoded}&langpair={source_hint}|{target_enc}"
-    );
-    match agent.get(&mymemory_url).call() {
+    match agent.get(&public_translation_url(text, target)).call() {
         Ok(resp) => {
             let val: serde_json::Value = resp
                 .into_json()
                 .map_err(|e| MediaError::InvalidResponse(e.to_string()))?;
-            if let Some(tr) = val
-                .get("responseData")
-                .and_then(|d| d.get("translatedText"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Ok(tr.to_string());
-            }
-            Err(MediaError::InvalidResponse(
-                "missing MyMemory translatedText".to_string(),
-            ))
+            parse_public_translation(&val)
         }
         Err(ureq::Error::Status(status, resp)) => Err(MediaError::HttpStatus {
             status,
@@ -676,4 +861,165 @@ fn percent_encode_component(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn lines(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn public_service_is_never_used_without_permission() {
+        let calls = RefCell::new(0);
+        let remote = |_: &str| -> MediaResult<String> {
+            *calls.borrow_mut() += 1;
+            Ok("x".into())
+        };
+        let no_local = |_: &str| None;
+        let err = translate_builtin_core(
+            &lines(&["Hallo Welt"]),
+            PublicFallback::Denied,
+            &no_local,
+            &remote,
+        )
+        .unwrap_err();
+        assert!(matches!(err, MediaError::PublicTranslationNotAllowed));
+        assert_eq!(
+            *calls.borrow(),
+            0,
+            "no text may leave the machine when denied"
+        );
+
+        // Denied is the default everywhere.
+        assert_eq!(PublicFallback::default(), PublicFallback::Denied);
+
+        // A local engine needs no permission, and blank lines never reach any engine.
+        let local = |l: &str| Some(format!("local:{l}"));
+        let out = translate_builtin_core(
+            &lines(&["a", "  ", "b"]),
+            PublicFallback::Denied,
+            &local,
+            &remote,
+        )
+        .unwrap();
+        assert_eq!(out, ["local:a", "  ", "local:b"]);
+        assert_eq!(*calls.borrow(), 0);
+    }
+
+    #[test]
+    fn only_lines_a_local_engine_could_not_do_go_to_the_public_service() {
+        let sent = RefCell::new(Vec::<String>::new());
+        let remote = |t: &str| -> MediaResult<String> {
+            sent.borrow_mut().push(t.to_string());
+            Ok(t.to_uppercase())
+        };
+        let local = |l: &str| (l == "known").then(|| "KNOWN-LOCAL".to_string());
+        let out = translate_builtin_core(
+            &lines(&["known", "foo", "bar"]),
+            PublicFallback::Allowed,
+            &local,
+            &remote,
+        )
+        .unwrap();
+        assert_eq!(out, ["KNOWN-LOCAL", "FOO", "BAR"]);
+        assert_eq!(
+            *sent.borrow(),
+            ["foo\nbar"],
+            "one batched request, no local line sent"
+        );
+    }
+
+    #[test]
+    fn requests_are_batched_under_the_length_limit() {
+        let texts: Vec<String> = (0..10).map(|i| format!("{i}{}", "x".repeat(99))).collect();
+        let groups = plan_public_chunks(&texts, 450);
+        assert!(groups.len() < texts.len(), "lines are batched");
+        for group in &groups {
+            let joined: usize = group
+                .iter()
+                .map(|&i| texts[i].chars().count())
+                .sum::<usize>()
+                + group.len()
+                - 1;
+            assert!(joined <= 450, "{group:?} is {joined} chars");
+        }
+        let flat: Vec<usize> = groups.concat();
+        assert_eq!(
+            flat,
+            (0..10).collect::<Vec<_>>(),
+            "order is preserved, nothing lost"
+        );
+        assert_eq!(plan_public_chunks(&[], 450), Vec::<Vec<usize>>::new());
+    }
+
+    #[test]
+    fn a_mismatched_batch_reply_is_redone_line_by_line() {
+        let calls = RefCell::new(Vec::<String>::new());
+        // The service merges the lines into one.
+        let remote = |t: &str| -> MediaResult<String> {
+            calls.borrow_mut().push(t.to_string());
+            Ok(t.replace('\n', " ").to_uppercase())
+        };
+        let out = translate_public_batched(&lines(&["one", "two"]), &remote).unwrap();
+        assert_eq!(out, ["ONE", "TWO"]);
+        assert_eq!(*calls.borrow(), ["one\ntwo", "one", "two"]);
+    }
+
+    #[test]
+    fn long_lines_are_split_at_whitespace_and_never_exceed_the_limit() {
+        let long = "word ".repeat(300);
+        let pieces = split_long_line(&long, 450);
+        assert!(pieces.len() >= 4);
+        assert!(pieces.iter().all(|p| p.chars().count() <= 450));
+        assert_eq!(
+            pieces.join(" ").split_whitespace().count(),
+            300,
+            "no word lost"
+        );
+        // One unbroken string is cut hard, on character boundaries.
+        let cjk = "日".repeat(1000);
+        let cut = split_long_line(&cjk, 450);
+        assert_eq!(cut.iter().map(|p| p.chars().count()).sum::<usize>(), 1000);
+        assert!(cut.iter().all(|p| p.chars().count() <= 450));
+
+        let remote = |t: &str| -> MediaResult<String> {
+            assert!(t.chars().count() <= PUBLIC_MAX_CHARS);
+            Ok(t.to_uppercase())
+        };
+        let out = translate_public_batched(&[long.trim().to_string()], &remote).unwrap();
+        assert_eq!(out[0].split_whitespace().count(), 300);
+    }
+
+    #[test]
+    fn public_request_autodetects_the_source_language() {
+        let url = public_translation_url("今日は雨", "en");
+        assert!(url.starts_with("https://api.mymemory.translated.net/get?q="));
+        assert!(url.ends_with("&langpair=Autodetect%7Cen"), "{url}");
+        assert!(!url.contains("es%7C") && !url.contains("en%7Cen"));
+        assert!(!url.contains("lingva"));
+        assert!(url.contains("%E4%BB%8A"), "text is percent-encoded");
+    }
+
+    #[test]
+    fn public_replies_are_parsed_and_service_errors_surface() {
+        let ok = serde_json::json!({"responseStatus": 200,
+            "responseData": {"translatedText": " It's raining today. "}});
+        assert_eq!(
+            parse_public_translation(&ok).unwrap(),
+            "It's raining today."
+        );
+        // The service reports failures inside an HTTP 200 reply, as a number or a string.
+        for status in [serde_json::json!(403), serde_json::json!("403")] {
+            let rejected = serde_json::json!({"responseStatus": status,
+                "responseDetails": "QUERY LENGTH LIMIT EXCEEDED",
+                "responseData": {"translatedText": "QUERY LENGTH LIMIT EXCEEDED"}});
+            let err = parse_public_translation(&rejected).unwrap_err().to_string();
+            assert!(err.contains("403") && err.contains("LIMIT"), "{err}");
+        }
+        assert!(parse_public_translation(&serde_json::json!({})).is_err());
+    }
 }

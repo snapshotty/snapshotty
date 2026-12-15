@@ -11,5 +11,6 @@ pub mod overlays;
 pub mod preferences_ui;
 pub mod quick_access;
 pub mod state;
+pub mod translation;
 pub mod tray;
 pub mod video_editor_ui;

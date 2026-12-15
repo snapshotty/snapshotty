@@ -39,6 +39,12 @@ pub enum MediaError {
     #[error("translation failed: {0}")]
     TranslationFailed(String),
 
+    #[error(
+        "the built-in translator found no local engine (argos-translate, translate-shell or \
+         LibreTranslate); using the public translation service needs your consent"
+    )]
+    PublicTranslationNotAllowed,
+
     #[error("unsupported image format: {0}")]
     UnsupportedFormat(String),
 

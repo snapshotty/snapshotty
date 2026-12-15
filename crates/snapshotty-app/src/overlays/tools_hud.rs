@@ -20,8 +20,7 @@ use snapshotty_measure::{
 };
 use snapshotty_media::{
     ForegroundAutoCropDecision, ForegroundCutoutService, OcrContentType, OcrProviderConfig,
-    OcrQrPayloadComposer, OcrService, QrCodeService, TranslationEngineResolver,
-    TranslationEngineSelection,
+    OcrQrPayloadComposer, OcrService, QrCodeService, TranslationEngineSelection,
 };
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -972,7 +971,7 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
             let composed =
                 OcrQrPayloadComposer::compose(res.as_deref(), &qrs, "QR Codes").unwrap_or_default();
             if !translate || composed.is_empty() {
-                return (composed, None);
+                return (composed, None, None);
             }
             let target = prefs
                 .ocr_translate
@@ -990,18 +989,27 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
                     .flatten(),
                 TranslationEngineSelection::Builtin => None,
             };
-            let translated = TranslationEngineResolver::translate_text(
+            let translated = crate::translation::translate_text(
+                &ctx,
                 &composed,
                 target,
                 &engine,
                 &prefs.ocr_translate.ocr_custom_models,
                 api_key.as_deref(),
+                true,
             )
-            .ok()
             .map(|t| t.translated_text);
-            (composed, translated)
+            let (translated, failure) = match translated {
+                Ok(text) => (Some(text), None),
+                Err(msg) => (None, Some(msg)),
+            };
+            (composed, translated, failure)
         },
-        move |(recognized, translated)| {
+        move |(recognized, translated, failure)| {
+            // Say why there is no translation instead of silently showing the original.
+            if let Some(msg) = &failure {
+                coord_c.show_toast("Translation failed", Some(msg), true);
+            }
             let display_text = translated.clone().unwrap_or_else(|| recognized.clone());
             if display_text.trim().is_empty() {
                 coord_c.show_toast(

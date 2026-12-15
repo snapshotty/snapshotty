@@ -26,7 +26,7 @@ use snapshotty_core::Size;
 use snapshotty_db::CaptureHistoryType;
 use snapshotty_media::{
     GifConverter, ImageEncoder, OcrContentType, OcrProviderConfig, OcrQrPayloadComposer,
-    OcrService, QrCodeService, TranslationEngineResolver, TranslationEngineSelection,
+    OcrService, QrCodeService, TranslationEngineSelection,
 };
 use snapshotty_proto::{
     CliAutomationList, CliAutomationRunResult, CliAutomationRunState, CliAutomationSummary,
@@ -333,15 +333,17 @@ impl AutomationRunEnvironment for AppAutomationBridge {
                 .and_then(|m| self.lookup_endpoint_secret(m)),
             TranslationEngineSelection::Builtin => None,
         };
-        TranslationEngineResolver::translate_text(
+        crate::translation::translate_text(
+            &self.ctx,
             text,
             target,
             &engine,
             &prefs.ocr_translate.ocr_custom_models,
             api_key.as_deref(),
+            self.interactive,
         )
         .map(|r| r.translated_text)
-        .map_err(|e| AutomationStepError::TranslationUnavailable(e.to_string()))
+        .map_err(AutomationStepError::TranslationUnavailable)
     }
 
     fn convert_to_gif(

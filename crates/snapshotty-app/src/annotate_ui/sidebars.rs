@@ -18,8 +18,7 @@ use snapshotty_annotate::{
 use snapshotty_config::AnnotationToolType;
 use snapshotty_core::Color;
 use snapshotty_media::{
-    OcrContentType, OcrProviderConfig, OcrService, SensitiveCategory, TranslationEngineResolver,
-    TranslationEngineSelection,
+    OcrContentType, OcrProviderConfig, OcrService, SensitiveCategory, TranslationEngineSelection,
 };
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -592,12 +591,14 @@ pub fn build_right_sidebar(core: &Rc<EditorCore>) -> gtk4::ScrolledWindow {
                             .flatten(),
                         TranslationEngineSelection::Builtin => None,
                     };
-                    TranslationEngineResolver::translate_text(
+                    crate::translation::translate_text(
+                        &ctx,
                         &txt,
                         target,
                         &engine,
                         &prefs.ocr_translate.ocr_custom_models,
                         key.as_deref(),
+                        true,
                     )
                     .map(|r| r.translated_text)
                     .unwrap_or_else(|e| format!("Translation error: {e}"))
