@@ -537,6 +537,15 @@ impl ScreenRecordingManager {
         if res.is_err() {
             // The recording did not produce a file: an automation waiting for it must not wait on.
             self.ctx.automation_capture.abandon_recording();
+            // Once the session was taken the recorder is idle, even when saving failed. Never leave
+            // the app (tray, controls, CLI) believing a recording is still running. This also heals
+            // a stuck state when there is no session at all.
+            let idle = self.session.lock().map(|g| g.is_none()).unwrap_or(true);
+            if idle {
+                self.display.hide_recording_mask();
+                self.ctx.is_recording.store(false, Ordering::SeqCst);
+                self.ctx.is_recording_paused.store(false, Ordering::SeqCst);
+            }
         }
         res
     }
@@ -572,12 +581,17 @@ impl ScreenRecordingManager {
             active.timeline.resume(Instant::now());
         }
 
+        // Footage stays in the staging folder until it was saved, so failures can say where it is.
+        let staging = active.staging_dir.clone();
+        let kept = move || format!("Any footage is kept in {}", staging.display());
+
         active.stop_flag.store(true, Ordering::SeqCst);
         let backend_res = self.finish_backend(active.backend.take(), false);
         for handle in active.worker_handles.drain(..) {
             let _ = handle.join();
         }
-        backend_res?;
+        backend_res
+            .with_context(|| format!("The recorder could not finish the file. {}", kept()))?;
 
         self.display.hide_recording_mask();
         self.ctx.is_recording.store(false, Ordering::SeqCst);
@@ -610,7 +624,8 @@ impl ScreenRecordingManager {
             (self.ctx.paths.captures_dir(), false)
         };
         let _ = save_to_export;
-        SnapshottyPaths::ensure_dir(&final_dir)?;
+        SnapshottyPaths::ensure_dir(&final_dir)
+            .with_context(|| format!("Cannot create {}. {}", final_dir.display(), kept()))?;
 
         let ext = if active.req.convert_to_gif {
             "gif"
@@ -667,13 +682,18 @@ impl ScreenRecordingManager {
                     VideoFormat::Mov => "mov",
                     VideoFormat::Mp4 => "mp4",
                 });
-                move_or_copy(&active.raw_video_path, &dest_path)?;
+                move_or_copy(&active.raw_video_path, &dest_path)
+                    .with_context(|| format!("Could not save the recording. {}", kept()))?;
             }
         } else {
             if !active.raw_video_path.exists() {
-                bail!("Recording output was not created by the capture pipeline");
+                bail!(
+                    "Recording output was not created by the capture pipeline. {}",
+                    kept()
+                );
             }
-            move_or_copy(&active.raw_video_path, &dest_path)?;
+            move_or_copy(&active.raw_video_path, &dest_path)
+                .with_context(|| format!("Could not save the recording. {}", kept()))?;
         }
 
         // Clean up staging folder now that the file has landed safely.

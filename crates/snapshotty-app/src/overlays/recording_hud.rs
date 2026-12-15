@@ -9,6 +9,7 @@ use super::common::{
 };
 use crate::backend::{DisplayBackend, RecordingLifecycleState, StartRecordingRequest};
 use crate::design_system::{apply_surface_input_region, rounded_rect_path};
+use crate::state::AppAction;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -757,17 +758,11 @@ impl RecordingHud {
         root.append(&stop_btn);
 
         {
+            // Same action as the tray, controls and hotkeys; the tick below updates the icon.
             let this = self.clone();
-            let pb = pause_btn.clone();
             pause_btn.connect_clicked(move |_| {
-                if let Some(c) = this.coord.upgrade()
-                    && let Ok(state) = c.recorder.toggle_pause()
-                {
-                    pb.set_icon_name(if state == RecordingLifecycleState::Paused {
-                        "media-playback-start-symbolic"
-                    } else {
-                        "media-playback-pause-symbolic"
-                    });
+                if let Some(c) = this.coord.upgrade() {
+                    c.ctx.dispatch(AppAction::PauseResumeRecording);
                 }
             });
         }
@@ -779,18 +774,17 @@ impl RecordingHud {
             let this = self.clone();
             restart_btn.connect_clicked(move |_| {
                 if let Some(c) = this.coord.upgrade() {
-                    let rec = c.recorder.clone();
-                    run_blocking(move || rec.restart(), move |_| {});
+                    c.ctx.dispatch(AppAction::RestartRecording);
                 }
             });
         }
         {
+            // Deleting footage asks first; the toolbar stays until the user confirms.
             let this = self.clone();
             cancel_btn.connect_clicked(move |_| {
-                this.dismiss_live_toolbar();
                 if let Some(c) = this.coord.upgrade() {
-                    let rec = c.recorder.clone();
-                    run_blocking(move || rec.cancel_and_delete(), move |_| {});
+                    c.ctx
+                        .dispatch(AppAction::ConfirmDiscardRecording { restart: false });
                 }
             });
         }
@@ -829,6 +823,7 @@ impl RecordingHud {
 
         let this_t = self.clone();
         let pill_tick = root.clone();
+        let pause_tick = pause_btn.clone();
         let src_id = glib::timeout_add_local(Duration::from_millis(400), move || {
             let Some(c) = this_t.coord.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -847,6 +842,12 @@ impl RecordingHud {
                 format_timer(snap_now.elapsed_seconds),
                 suffix
             ));
+            // Pausing can also come from the tray, the panel controls or a hotkey.
+            pause_tick.set_icon_name(if snap_now.state == RecordingLifecycleState::Paused {
+                "media-playback-start-symbolic"
+            } else {
+                "media-playback-pause-symbolic"
+            });
             if let Some(win) = this_t.frame_window.borrow().as_ref() {
                 if pill_tick.is_visible()
                     && let Some(b) = pill_tick.compute_bounds(win.upcast_ref::<gtk4::Widget>())

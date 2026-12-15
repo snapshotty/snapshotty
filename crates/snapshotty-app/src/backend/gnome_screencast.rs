@@ -523,6 +523,9 @@ fn run_session_thread(
 
     loop {
         if started_at.elapsed() >= MAX_RECORDING {
+            // Stop through the app so it saves the file and clears its "recording" state; the
+            // Stop message is picked up after the loop.
+            ctx.dispatch(AppAction::StopRecording);
             break;
         }
         match rx.recv_timeout(FILE_WATCH_INTERVAL) {

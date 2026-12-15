@@ -227,6 +227,7 @@ fn main() {
         let vid_c = video_mgr.clone();
         let prefs_c = prefs_mgr.clone();
 
+        let mut quit_pending = false;
         glib::timeout_add_local(Duration::from_millis(16), move || {
             loop {
                 match rx.try_recv() {
@@ -270,22 +271,71 @@ fn main() {
                             }
                         }
                         AppAction::PauseResumeRecording => {
-                            let _ = rec_c.toggle_pause();
+                            // Pausing talks to the capture backend and can take seconds.
+                            let rec_w = rec_c.clone();
+                            let ov = overlays_c.clone();
+                            run_blocking(
+                                move || rec_w.toggle_pause().map(|_| ()).map_err(|e| e.to_string()),
+                                move |res| {
+                                    if let Err(msg) = res {
+                                        ov.show_toast(
+                                            "Could not pause or resume",
+                                            Some(&msg),
+                                            true,
+                                        );
+                                    }
+                                },
+                            );
                         }
                         AppAction::ToggleRecordingPen => overlays_c.handle_toggle_recording_pen(),
                         AppAction::RestartRecording => {
                             let rec_w = rec_c.clone();
-                            run_blocking(move || rec_w.restart(), |_| {});
+                            let ov = overlays_c.clone();
+                            run_blocking(
+                                move || rec_w.restart().map(|_| ()).map_err(|e| e.to_string()),
+                                move |res| {
+                                    if let Err(msg) = res {
+                                        ov.show_toast(
+                                            "Could not restart recording",
+                                            Some(&msg),
+                                            true,
+                                        );
+                                    }
+                                },
+                            );
                         }
                         AppAction::CancelDeleteRecording => {
                             overlays_c.recording_hud().dismiss_live_toolbar();
                             let rec_w = rec_c.clone();
-                            run_blocking(move || rec_w.cancel_and_delete(), |_| {});
+                            let ov = overlays_c.clone();
+                            run_blocking(
+                                move || rec_w.cancel_and_delete().map_err(|e| e.to_string()),
+                                move |res| {
+                                    if let Err(msg) = res {
+                                        ov.show_toast(
+                                            "Could not discard recording",
+                                            Some(&msg),
+                                            true,
+                                        );
+                                    }
+                                },
+                            );
                         }
                         AppAction::StopRecording => {
                             overlays_c.recording_hud().dismiss_live_toolbar();
                             let rec_w = rec_c.clone();
-                            run_blocking(move || rec_w.stop(None), |_| {});
+                            let ov = overlays_c.clone();
+                            run_blocking(
+                                move || rec_w.stop(None).map(|_| ()).map_err(|e| e.to_string()),
+                                move |res| {
+                                    // A stop with nothing recording (a second click, a stale link) is not an error.
+                                    if let Err(msg) = res
+                                        && !msg.contains("No active recording")
+                                    {
+                                        ov.show_toast("Could not save recording", Some(&msg), true);
+                                    }
+                                },
+                            );
                         }
                         AppAction::OpenAnnotate {
                             path,
@@ -401,12 +451,32 @@ fn main() {
                         } => overlays_c.show_toast(&title, body.as_deref(), is_error),
                         AppAction::CancelOverlay => overlays_c.cancel_active_overlays(),
                         AppAction::Quit => {
-                            if let Some(t) = tray.as_ref() {
-                                t.shutdown();
+                            if ctx_c.is_recording.load(std::sync::atomic::Ordering::SeqCst)
+                                && !quit_pending
+                            {
+                                // Finish the recording first so the file is playable. A second Quit
+                                // (or the timer below) quits regardless.
+                                quit_pending = true;
+                                let rec_w = rec_c.clone();
+                                let ctx_q = ctx_c.clone();
+                                run_blocking(
+                                    move || {
+                                        let _ = rec_w.stop(None);
+                                    },
+                                    move |()| ctx_q.dispatch(AppAction::Quit),
+                                );
+                                let ctx_f = ctx_c.clone();
+                                glib::timeout_add_local_once(Duration::from_secs(20), move || {
+                                    ctx_f.dispatch(AppAction::Quit);
+                                });
+                            } else {
+                                if let Some(t) = tray.as_ref() {
+                                    t.shutdown();
+                                }
+                                let _ = ipc.as_ref();
+                                ctx_c.shutdown();
+                                app_c.quit();
                             }
-                            let _ = ipc.as_ref();
-                            ctx_c.shutdown();
-                            app_c.quit();
                         }
                     },
                     Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
