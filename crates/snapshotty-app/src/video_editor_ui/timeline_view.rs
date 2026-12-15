@@ -1,5 +1,6 @@
 //! Multi-track Cairo timeline for the Video Editor (clips, zoom, speed, camera-hidden ranges,
-//! captions) with scrubbing, trimming, reordering, and 1×–20× timeline zoom.
+//! captions) with scrubbing, edge trimming (any clip, or the GIF in/out points), Shift+drag range
+//! selection with ripple cut, reordering, and 1×–20× timeline zoom.
 
 use gtk4::gdk;
 use gtk4::glib;
@@ -129,6 +130,8 @@ enum Hit {
     Speed(Uuid, Part),
     Hidden(Uuid),
     Caption(Uuid),
+    /// GIF in (`true`) or out (`false`) handle.
+    GifEdge(bool),
     Empty(RowKind),
     Nothing,
 }
@@ -155,6 +158,14 @@ enum Drag {
         id: Uuid,
         dx: f64,
     },
+    GifTrim {
+        start_edge: bool,
+        origin: f64,
+    },
+    /// Shift+drag range selection anchored at `anchor` seconds.
+    Range {
+        anchor: f64,
+    },
     Zoom {
         id: Uuid,
         part: Part,
@@ -179,6 +190,8 @@ struct TimelineInner {
     selected_caption: Cell<Option<Uuid>>,
     sel_kind: Cell<SelKind>,
     last_press: Cell<Option<(Instant, f64, f64)>>,
+    /// Selected time range (structural seconds) for Cut.
+    range: Cell<Option<(f64, f64)>>,
     size_label: gtk4::Label,
     zoom_label: gtk4::Label,
     pointer_x: Cell<f64>,
@@ -267,6 +280,7 @@ impl TimelineView {
             selected_caption: Cell::new(None),
             sel_kind: Cell::new(SelKind::Clip),
             last_press: Cell::new(None),
+            range: Cell::new(None),
             size_label,
             zoom_label,
             pointer_x: Cell::new(0.0),
@@ -296,8 +310,10 @@ impl TimelineView {
         {
             let inner = inner.clone();
             drag.connect_drag_begin(move |g, x, y| {
-                let _ = g;
-                inner.on_press(x, y);
+                let shift = g
+                    .current_event_state()
+                    .contains(gdk::ModifierType::SHIFT_MASK);
+                inner.on_press(x, y, shift);
             });
         }
         {
@@ -355,10 +371,26 @@ impl TimelineView {
             b
         };
 
-        let split = mk("Split", "Split clip at playhead (S)");
-        let delete = mk("Delete", "Delete selection (Backspace)");
-        let trim_in = mk("In", "Trim selected clip start to playhead (I)");
-        let trim_out = mk("Out", "Trim selected clip end to playhead (O)");
+        let split = mk("Split", "Split the clip at the playhead (S)");
+        let delete = mk(
+            "Delete",
+            "Delete the selected clip, segment, or range (Delete / Backspace)",
+        );
+        let trim_in = mk(
+            "Trim Start",
+            "Cut everything before the playhead from this clip (I or [). \
+             You can also drag a clip's left edge.",
+        );
+        let trim_out = mk(
+            "Trim End",
+            "Cut everything after the playhead from this clip (O or ]). \
+             You can also drag a clip's right edge.",
+        );
+        let cut = mk(
+            "Cut Range",
+            "Remove the selected range and close the gap (X). \
+             Shift+drag on the timeline to select a range.",
+        );
         let add_clip = mk("+ Clip", "Insert a video clip at the playhead (+)");
         let add_zoom = mk("+ Zoom", "Add a zoom segment at the playhead");
         let add_speed = mk("+ Speed", "Add a speed segment at the playhead");
@@ -373,6 +405,8 @@ impl TimelineView {
         let t = self.clone();
         trim_out.connect_clicked(move |_| t.trim_out());
         let t = self.clone();
+        cut.connect_clicked(move |_| t.cut_range());
+        let t = self.clone();
         add_clip.connect_clicked(move |_| t.request_add_clip());
         let t = self.clone();
         add_zoom.connect_clicked(move |_| t.add_zoom());
@@ -382,7 +416,7 @@ impl TimelineView {
         hide_cam.connect_clicked(move |_| t.hide_camera());
 
         for b in [
-            &split, &delete, &trim_in, &trim_out, &add_clip, &add_zoom, &add_speed, &hide_cam,
+            &split, &trim_in, &trim_out, &cut, &delete, &add_clip, &add_zoom, &add_speed, &hide_cam,
         ] {
             bar.append(b);
         }
@@ -433,6 +467,55 @@ impl TimelineView {
 
     pub fn queue_redraw(&self) {
         self.inner.area.queue_draw();
+    }
+
+    /// Refreshes labels, redraws, and tells the host that state changed outside the timeline.
+    pub fn notify_edited(&self) {
+        self.after_edit(true);
+    }
+
+    /// Clears the Shift+drag range selection. Returns `true` when one was showing.
+    pub fn clear_range(&self) -> bool {
+        let had = self.inner.range.take().is_some();
+        if had {
+            self.inner.area.queue_draw();
+        }
+        had
+    }
+
+    pub fn has_range(&self) -> bool {
+        self.inner.range.get().is_some()
+    }
+
+    /// Ripple-deletes the selected range (zoom/speed segments shift with it).
+    pub fn cut_range(&self) {
+        let Some((a, b)) = self.inner.range.get() else {
+            if let Some(h) = self.host() {
+                h.timeline_toast(
+                    "Shift+drag on the timeline to select the part to cut first.",
+                    true,
+                );
+            }
+            return;
+        };
+        let is_gif = lock_state(&self.inner.state).is_gif;
+        if is_gif {
+            if let Some(h) = self.host() {
+                h.timeline_toast(
+                    "GIFs can only be trimmed at the start or end. Drag the GIF's edges or use Trim Start / Trim End.",
+                    true,
+                );
+            }
+            return;
+        }
+        let removed = self.mutate(|st| st.cut_range((a, b), true).is_some());
+        self.inner.range.set(None);
+        if removed {
+            self.inner.sel_kind.set(SelKind::Clip);
+            self.after_edit(true);
+        } else if let Some(h) = self.host() {
+            h.timeline_toast("Nothing to cut in the selected range.", true);
+        }
     }
 
     /// Updates the live output file-size estimate and timeline zoom label.
@@ -489,19 +572,27 @@ impl TimelineView {
     }
 
     pub fn split(&self) {
-        let done = self.mutate(|st| st.split_at_playhead().is_some());
+        let (done, is_gif) = self.mutate(|st| (st.split_at_playhead().is_some(), st.is_gif));
         if done {
             self.inner.sel_kind.set(SelKind::Clip);
             self.after_edit(true);
         } else if let Some(h) = self.host() {
             h.timeline_toast(
-                "Playhead must be inside a clip with ≥ 0.1 s on both sides to split.",
+                if is_gif {
+                    "GIFs can't be split. Use Trim Start / Trim End or drag the GIF's edges."
+                } else {
+                    "Move the playhead into a clip first. Split needs at least 0.1 s on each side."
+                },
                 true,
             );
         }
     }
 
     pub fn delete_selection(&self) {
+        if self.inner.range.get().is_some() {
+            self.cut_range();
+            return;
+        }
         let kind = self.inner.sel_kind.get();
         let hidden = self.inner.selected_hidden.get();
         let caption = self.inner.selected_caption.get();
@@ -529,6 +620,9 @@ impl TimelineView {
     pub fn trim_in(&self) {
         let changed = self.mutate(|st| {
             let t = st.playhead;
+            if st.is_gif {
+                return st.set_gif_trim(Some(t), None);
+            }
             let placements = st.placements();
             let target = st
                 .selected_clip_id
@@ -541,12 +635,20 @@ impl TimelineView {
         });
         if changed {
             self.after_edit(false);
+        } else if let Some(h) = self.host() {
+            h.timeline_toast(
+                "Put the playhead inside the clip where it should start, then Trim Start.",
+                true,
+            );
         }
     }
 
     pub fn trim_out(&self) {
         let changed = self.mutate(|st| {
             let t = st.playhead;
+            if st.is_gif {
+                return st.set_gif_trim(None, Some(t));
+            }
             let placements = st.placements();
             let target = st
                 .selected_clip_id
@@ -559,6 +661,11 @@ impl TimelineView {
         });
         if changed {
             self.after_edit(false);
+        } else if let Some(h) = self.host() {
+            h.timeline_toast(
+                "Put the playhead inside the clip where it should end, then Trim End.",
+                true,
+            );
         }
     }
 
@@ -859,6 +966,30 @@ impl TimelineInner {
             }
         }
 
+        // Range selection (Shift+drag)
+        if let Some((a, b)) = self.range.get() {
+            let (x0, x1) = (xt(a), xt(b));
+            set_rgba(cr, 0.98, 0.80, 0.25, 0.16);
+            cr.rectangle(x0, 0.0, x1 - x0, height);
+            let _ = cr.fill();
+            set_rgba(cr, 0.98, 0.80, 0.25, 0.95);
+            cr.set_line_width(1.5);
+            for x in [x0, x1] {
+                cr.move_to(x, 0.0);
+                cr.line_to(x, height);
+            }
+            let _ = cr.stroke();
+            set_rgba(cr, 0.98, 0.80, 0.25, 1.0);
+            draw_label(
+                cr,
+                &format!("Cut {}  (X)", format_time(b - a, true)),
+                x0 + 4.0,
+                RULER_H - 9.0,
+                10.0,
+                (x1 - x0 - 6.0).max(0.0),
+            );
+        }
+
         // Playhead
         let px = xt(st.playhead);
         if px >= -2.0 && px <= width + 2.0 {
@@ -905,10 +1036,21 @@ impl TimelineInner {
         width: f64,
     ) {
         if st.is_gif {
-            let x0 = xt(0.0);
-            let x1 = xt(st.duration);
+            let (ts, te) = st.gif_trim();
+            // Full GIF (dim) with the kept range on top.
+            set_rgba(cr, 1.0, 1.0, 1.0, 0.08);
+            rounded(
+                cr,
+                xt(0.0),
+                row.y + 1.0,
+                xt(st.duration) - xt(0.0),
+                row.h - 2.0,
+                8.0,
+            );
+            let _ = cr.fill();
+            let (x0, x1) = (xt(ts), xt(te));
             set_rgba(cr, 0.20, 0.52, 0.95, 0.9);
-            rounded(cr, x0, row.y + 2.0, x1 - x0, row.h - 4.0, 8.0);
+            rounded(cr, x0, row.y + 1.0, x1 - x0, row.h - 2.0, 8.0);
             let _ = cr.fill();
             set_rgba(cr, 1.0, 1.0, 1.0, 0.95);
             draw_label(
@@ -916,13 +1058,14 @@ impl TimelineInner {
                 &format!(
                     "GIF · {} frames · {}",
                     st.gif_frame_count,
-                    format_time(st.duration, true)
+                    format_time(te - ts, true)
                 ),
-                x0 + 8.0,
+                x0 + 12.0,
                 row.y + row.h * 0.5 + 4.0,
                 12.0,
-                x1 - x0 - 10.0,
+                x1 - x0 - 18.0,
             );
+            draw_trim_handles(cr, x0, x1, row, true);
             return;
         }
         for p in placements {
@@ -978,13 +1121,7 @@ impl TimelineInner {
                 ax1 - ax0 - 18.0,
             );
 
-            if selected {
-                set_rgba(cr, 1.0, 1.0, 1.0, 0.95);
-                for hx in [ax0 + 3.0, ax1 - 6.0] {
-                    rounded(cr, hx, row.y + row.h * 0.5 - 12.0, 3.0, 24.0, 1.5);
-                    let _ = cr.fill();
-                }
-            }
+            draw_trim_handles(cr, ax0, ax1, row, selected);
         }
     }
 
@@ -1015,21 +1152,24 @@ impl TimelineInner {
         match row.kind {
             RowKind::Video => {
                 if st.is_gif {
-                    return Hit::Empty(RowKind::Video);
+                    let (ts, te) = st.gif_trim();
+                    return match part_of(xt(ts), xt(te)) {
+                        Part::Start => Hit::GifEdge(true),
+                        Part::End => Hit::GifEdge(false),
+                        Part::Body => Hit::Empty(RowKind::Video),
+                    };
                 }
                 for p in placements.iter().rev() {
                     let ax0 = xt(p.active_start());
                     let ax1 = xt(p.active_end());
                     if x >= ax0 - EDGE_PX && x <= ax1 + EDGE_PX {
-                        let selected = st.selected_clip_id == Some(p.clip.id);
-                        let part = if selected {
-                            if (x - ax0).abs() <= EDGE_PX {
-                                Part::Start
-                            } else if (x - ax1).abs() <= EDGE_PX {
-                                Part::End
-                            } else {
-                                Part::Body
-                            }
+                        // Every clip's edges trim; tiny clips are only movable.
+                        let part = if ax1 - ax0 <= 3.0 * EDGE_PX {
+                            Part::Body
+                        } else if (x - ax0).abs() <= EDGE_PX {
+                            Part::Start
+                        } else if (x - ax1).abs() <= EDGE_PX {
+                            Part::End
                         } else {
                             Part::Body
                         };
@@ -1095,6 +1235,7 @@ impl TimelineInner {
             let st = lock_state(&self.state);
             match self.hit_test(&st, x, y) {
                 Hit::Clip(_, Part::Start | Part::End)
+                | Hit::GifEdge(_)
                 | Hit::Zoom(_, Part::Start | Part::End)
                 | Hit::Speed(_, Part::Start | Part::End) => "ew-resize",
                 Hit::Clip(..) | Hit::Zoom(..) | Hit::Speed(..) => "grab",
@@ -1134,7 +1275,7 @@ impl TimelineInner {
             .set_text(&format!("{:.1}×", st.timeline_viewport.zoom_level));
     }
 
-    fn on_press(&self, x: f64, y: f64) {
+    fn on_press(&self, x: f64, y: f64, shift: bool) {
         self.area.grab_focus();
         if let Some(h) = self.host() {
             h.timeline_flush_undo();
@@ -1157,8 +1298,26 @@ impl TimelineInner {
             let dur = st.timeline_duration().max(0.001);
             st.timeline_viewport.set_geometry(w, dur);
             let hit = self.hit_test(&st, x, y);
-            let t = Self::time_at(&st, x);
+            let t = Self::time_at(&st, x).clamp(0.0, dur);
+            // Any plain click drops the range selection; Shift+drag starts a new one.
+            if self.range.take().is_some() {
+                selection_changed = true;
+            }
+            let hit = if shift { Hit::Nothing } else { hit };
+            if shift {
+                new_drag = Drag::Range { anchor: t };
+                seek_to = Some(t);
+            }
             match hit {
+                Hit::Nothing if shift => {}
+                Hit::GifEdge(start_edge) => {
+                    let (ts, te) = st.gif_trim();
+                    st.begin_undo_group();
+                    new_drag = Drag::GifTrim {
+                        start_edge,
+                        origin: if start_edge { ts } else { te },
+                    };
+                }
                 Hit::Ruler | Hit::Nothing => {
                     new_drag = Drag::Scrub;
                     seek_to = Some(t);
@@ -1300,6 +1459,24 @@ impl TimelineInner {
             let dsec = ox / pps;
             match drag {
                 Drag::None => {}
+                Drag::Range { anchor } => {
+                    let dur = st.timeline_duration();
+                    let t = Self::time_at(&st, (sx + ox).clamp(0.0, f64::from(self.area.width())))
+                        .clamp(0.0, dur);
+                    let (a, b) = if t < anchor { (t, anchor) } else { (anchor, t) };
+                    self.range.set((b - a >= 0.05).then_some((a, b)));
+                    seek_to = Some(t);
+                }
+                Drag::GifTrim { start_edge, origin } => {
+                    let v = origin + dsec;
+                    edited = if start_edge {
+                        st.set_gif_trim(Some(v), None)
+                    } else {
+                        st.set_gif_trim(None, Some(v))
+                    };
+                    let (ts, te) = st.gif_trim();
+                    seek_to = Some(if start_edge { ts } else { te });
+                }
                 Drag::Scrub => {
                     seek_to = Some(Self::time_at(
                         &st,
@@ -1391,11 +1568,11 @@ impl TimelineInner {
                         }
                     }
                 }
-                Drag::Zoom { .. } | Drag::Speed { .. } => {
+                Drag::Zoom { .. } | Drag::Speed { .. } | Drag::GifTrim { .. } => {
                     let _ = st.end_undo_group();
                     edited = true;
                 }
-                Drag::None | Drag::Scrub => {}
+                Drag::None | Drag::Scrub | Drag::Range { .. } => {}
             }
         }
         if edited && let Some(h) = self.host() {
@@ -1403,6 +1580,18 @@ impl TimelineInner {
             h.timeline_selection_changed();
         }
         self.area.queue_draw();
+    }
+}
+
+/// Grip bars at both edges of a trimmable block (brighter when selected).
+fn draw_trim_handles(cr: &cairo::Context, x0: f64, x1: f64, row: &RowRect, selected: bool) {
+    if x1 - x0 < 3.0 * EDGE_PX {
+        return;
+    }
+    set_rgba(cr, 1.0, 1.0, 1.0, if selected { 0.95 } else { 0.45 });
+    for hx in [x0 + 3.0, x1 - 6.0] {
+        rounded(cr, hx, row.y + row.h * 0.5 - 12.0, 3.0, 24.0, 1.5);
+        let _ = cr.fill();
     }
 }
 

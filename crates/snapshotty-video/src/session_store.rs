@@ -42,6 +42,8 @@ pub struct VideoEditorSessionData {
     pub camera_settings: Option<VideoEditorCameraSettings>,
     pub captions: Option<VideoEditorCaptions>,
     pub motion_blur_settings: Option<VideoEditorMotionBlurSettings>,
+    /// GIF in/out points `(start, end)` in seconds (GIF sessions only).
+    pub gif_trim: Option<(f64, f64)>,
 }
 
 impl VideoEditorSessionData {
@@ -64,6 +66,7 @@ impl VideoEditorSessionData {
                 .then(|| state.camera_settings.clone()),
             captions: (!state.captions.is_empty()).then(|| state.captions.clone()),
             motion_blur_settings: Some(state.motion_blur_settings),
+            gif_trim: state.is_gif.then(|| state.gif_trim()),
         }
     }
 }
@@ -88,6 +91,8 @@ pub struct PersistedVideoEditorEditState {
     pub captions: Option<VideoEditorCaptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_blur_settings: Option<VideoEditorMotionBlurSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif_trim: Option<(f64, f64)>,
 }
 
 impl From<&VideoEditorSessionData> for PersistedVideoEditorEditState {
@@ -104,6 +109,7 @@ impl From<&VideoEditorSessionData> for PersistedVideoEditorEditState {
             camera_settings: data.camera_settings.clone(),
             captions: data.captions.clone(),
             motion_blur_settings: data.motion_blur_settings,
+            gif_trim: data.gif_trim,
         }
     }
 }
@@ -146,6 +152,7 @@ impl PersistedVideoEditorSession {
             camera_settings: self.edit_state.camera_settings,
             captions: self.edit_state.captions,
             motion_blur_settings: self.edit_state.motion_blur_settings,
+            gif_trim: self.edit_state.gif_trim,
         }
     }
 }

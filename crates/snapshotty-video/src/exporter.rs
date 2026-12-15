@@ -327,8 +327,17 @@ impl VideoEditorExporter {
         // 1. GIF path -> GifResizer::resize_gif
         if state.is_gif {
             let (w, h) = state.gif_target_dimensions;
-            GifResizer::resize_gif(&state.editing_source_path, output_path, w, h, progress_cb)
-                .map_err(|e| anyhow::anyhow!("GIF resize failed: {e}"))?;
+            let (start, end) = state.gif_trim();
+            let range = (start > 0.0005 || end < state.duration - 0.0005).then_some((start, end));
+            GifResizer::resize_gif_range(
+                &state.editing_source_path,
+                output_path,
+                w,
+                h,
+                range,
+                progress_cb,
+            )
+            .map_err(|e| anyhow::anyhow!("GIF export failed: {e}"))?;
             return Ok(());
         }
 
@@ -375,8 +384,10 @@ impl VideoEditorExporter {
             cb(0.05);
         }
 
+        // Compare against the source file, not the clip's slot: after "split + delete first half" the
+        // remaining clip has no slot-relative trim yet still starts mid-recording.
         let is_untouched_trim =
-            clip.leading_trim() <= 0.001 && (state.duration - clip.source_end).abs() <= 0.01;
+            clip.source_start <= 0.001 && (state.duration - clip.source_end).abs() <= 0.01;
         let same_ext = state
             .editing_source_path
             .extension()
@@ -400,13 +411,23 @@ impl VideoEditorExporter {
         let mut cmd = Command::new(ffmpeg_bin());
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
 
+        // Trims re-encode from the keyframe before the in point (`-noaccurate_seek`) and cut on the
+        // output side after converting to a constant frame rate. Screen recordings are
+        // variable-frame-rate: a plain `-ss/-to` cut drops the frame that is on screen at the in point
+        // and ends at the last *written* frame, shortening the clip whenever the screen was still.
+        let trim_duration = clip.duration();
         if !is_untouched_trim {
-            cmd.arg("-ss")
-                .arg(format!("{:.6}", clip.source_start))
-                .arg("-to")
-                .arg(format!("{:.6}", clip.source_end));
+            cmd.arg("-noaccurate_seek")
+                .arg("-ss")
+                .arg(format!("{:.6}", clip.source_start));
         }
         cmd.arg("-i").arg(&state.editing_source_path);
+        if !is_untouched_trim {
+            cmd.arg("-ss")
+                .arg("0")
+                .arg("-t")
+                .arg(format!("{trim_duration:.6}"));
+        }
 
         if can_stream_copy {
             cmd.args(["-c:v", "copy"]);
@@ -429,9 +450,18 @@ impl VideoEditorExporter {
             let px = ((tw - fw) / 2) * 2 / 2;
             let py = ((th - fh) / 2) * 2 / 2;
 
+            let mut filters = Vec::new();
+            if !is_untouched_trim {
+                filters.push(format!(
+                    "fps={:.4},tpad=stop_mode=clone:stop_duration={trim_duration:.6}",
+                    state.output_frame_rate()
+                ));
+            }
             if state.export_settings.dimension_preset != ExportDimensionPreset::Original {
-                cmd.arg("-vf")
-                    .arg(format!("scale={fw}:{fh},pad={tw}:{th}:{px}:{py}:black"));
+                filters.push(format!("scale={fw}:{fh},pad={tw}:{th}:{px}:{py}:black"));
+            }
+            if !filters.is_empty() {
+                cmd.arg("-vf").arg(filters.join(","));
             }
             cmd.args([
                 "-c:v",
@@ -677,7 +707,7 @@ impl VideoEditorExporter {
         };
 
         // 5. Spawn rawvideo -> H.264 (+ AAC audio) FFmpeg muxer
-        let fps = state.frame_rate.clamp(15.0, 120.0);
+        let fps = state.output_frame_rate();
         let frame_duration = 1.0 / fps;
         let total_frames = ((output_duration * fps).round() as usize).max(1);
         let ext = output_path

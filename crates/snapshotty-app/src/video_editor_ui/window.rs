@@ -210,12 +210,13 @@ impl VideoEditorWindowManager {
                     cursor,
                     camera_overlay,
                     caption,
-                    frame_duration: 1.0 / st.frame_rate.max(24.0),
+                    frame_duration: 1.0 / st.output_frame_rate(),
                 };
+                // The clock shows the exported video's time (trims removed, speed applied).
                 self.time_lbl.set_text(&format!(
                     "{} / {}",
-                    format_time(t, true),
-                    format_time(st.output_duration(), false)
+                    format_time(st.output_time_at(t), true),
+                    format_time(st.output_duration(), true)
                 ));
                 self.size_lbl.set_text(&format!(
                     "Est: {}",
@@ -223,6 +224,18 @@ impl VideoEditorWindowManager {
                 ));
                 drop(st);
                 self.preview_ref.borrow().submit(job);
+            }
+        }
+
+        impl HostBridge {
+            /// Seeks on the exported-video clock (clamped to the output length).
+            fn timeline_seek_output(&self, output_time: f64) {
+                let t = {
+                    let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let end = (g.output_duration() - 1e-3).max(0.0);
+                    g.timeline_time_at_output(output_time.clamp(0.0, end))
+                };
+                self.timeline_seek(t);
             }
         }
 
@@ -283,8 +296,7 @@ impl VideoEditorWindowManager {
                                 });
                             }
                             if let Some(tl) = tl_c.as_ref() {
-                                tl.queue_redraw();
-                                tl.refresh_labels();
+                                tl.notify_edited();
                             }
                         }
                     },
@@ -316,28 +328,51 @@ impl VideoEditorWindowManager {
         let timeline = Rc::new(TimelineView::new(bridge_weak, state.clone()));
         *bridge.timeline_ref.borrow_mut() = Some(timeline.clone());
 
-        // Header toolbar
+        // Header toolbar: transport, history, output.
         let top_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         top_bar.set_margin_top(6);
         top_bar.set_margin_bottom(6);
         top_bar.set_margin_start(10);
         top_bar.set_margin_end(10);
 
-        let play_btn = gtk4::Button::with_label("Play");
-        let split_btn = gtk4::Button::with_label("Split");
-        let zoom_btn = gtk4::Button::with_label("+ Zoom");
-        let speed_btn = gtk4::Button::with_label("+ Speed");
-        let undo_btn = gtk4::Button::with_label("Undo");
-        let redo_btn = gtk4::Button::with_label("Redo");
+        let icon_btn = |icon: &str, tip: &str| {
+            let b = gtk4::Button::from_icon_name(icon);
+            b.set_tooltip_text(Some(tip));
+            b.set_focus_on_click(false);
+            b
+        };
+        let start_btn = icon_btn("media-skip-backward-symbolic", "Go to start (Home)");
+        let back_btn = icon_btn(
+            "go-previous-symbolic",
+            "Previous frame (←, Shift+← jumps 1 s)",
+        );
+        let play_btn = icon_btn("media-playback-start-symbolic", "Play / Pause (Space)");
+        play_btn.add_css_class("suggested-action");
+        let fwd_btn = icon_btn("go-next-symbolic", "Next frame (→, Shift+→ jumps 1 s)");
+        let end_btn = icon_btn("media-skip-forward-symbolic", "Go to end (End)");
+        let undo_btn = icon_btn("edit-undo-symbolic", "Undo (Ctrl+Z)");
+        let redo_btn = icon_btn("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)");
         let save_btn = gtk4::Button::with_label("Save");
+        save_btn.set_tooltip_text(Some(
+            "Replace the original file with the edited video (Ctrl+S). \
+             Your edits stay re-editable.",
+        ));
+        save_btn.set_focus_on_click(false);
         let export_btn = gtk4::Button::with_label("Export Copy");
+        export_btn.set_tooltip_text(Some(
+            "Save the edited video as a new file and keep the original (Ctrl+E)",
+        ));
         export_btn.add_css_class("suggested-action");
+        export_btn.set_focus_on_click(false);
 
-        top_bar.append(&play_btn);
+        for b in [&start_btn, &back_btn, &play_btn, &fwd_btn, &end_btn] {
+            top_bar.append(b);
+        }
         top_bar.append(&time_lbl);
-        top_bar.append(&split_btn);
-        top_bar.append(&zoom_btn);
-        top_bar.append(&speed_btn);
+        let sep = gtk4::Separator::new(gtk4::Orientation::Vertical);
+        sep.set_margin_start(6);
+        sep.set_margin_end(6);
+        top_bar.append(&sep);
         top_bar.append(&undo_btn);
         top_bar.append(&redo_btn);
         let sp = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -347,31 +382,87 @@ impl VideoEditorWindowManager {
         top_bar.append(&save_btn);
         top_bar.append(&export_btn);
 
-        {
+        // One place that starts/stops playback so the button, the clock and the audio always agree.
+        let set_playing: Rc<dyn Fn(bool)> = {
             let p_c = playing.clone();
             let lt = last_tick.clone();
             let au = audio.clone();
-            play_btn.connect_clicked(move |b| {
-                let next = !p_c.get();
+            let pb = play_btn.clone();
+            let s = state.clone();
+            let b = bridge.clone();
+            Rc::new(move |next: bool| {
+                if next {
+                    // Pressing Play at the very end starts over.
+                    let restart = {
+                        let g = s.lock().unwrap_or_else(|e| e.into_inner());
+                        g.output_duration() - g.output_time_at(g.playhead) < 0.05
+                    };
+                    if restart {
+                        b.timeline_seek_output(0.0);
+                    }
+                }
                 p_c.set(next);
                 *lt.borrow_mut() = Instant::now();
-                b.set_label(if next { "Pause" } else { "Play" });
+                pb.set_icon_name(if next {
+                    "media-playback-pause-symbolic"
+                } else {
+                    "media-playback-start-symbolic"
+                });
                 if !next && let Some(a) = au.borrow_mut().as_mut() {
                     a.pause();
                 }
+            })
+        };
+        let toggle_play: Rc<dyn Fn()> = {
+            let p_c = playing.clone();
+            let sp = set_playing.clone();
+            Rc::new(move || sp(!p_c.get()))
+        };
+        {
+            let tp = toggle_play.clone();
+            play_btn.connect_clicked(move |_| tp());
+        }
+        // Frame / second stepping on the output clock (skips trimmed footage).
+        let step: Rc<dyn Fn(f64)> = {
+            let b = bridge.clone();
+            let s = state.clone();
+            let sp = set_playing.clone();
+            Rc::new(move |frames_or_secs: f64| {
+                sp(false);
+                let target = {
+                    let g = s.lock().unwrap_or_else(|e| e.into_inner());
+                    g.output_time_at(g.playhead) + frames_or_secs
+                };
+                b.timeline_seek_output(target);
+            })
+        };
+        let frame_len = {
+            let g = state.lock().unwrap_or_else(|e| e.into_inner());
+            1.0 / g.output_frame_rate()
+        };
+        {
+            let st = step.clone();
+            back_btn.connect_clicked(move |_| st(-frame_len));
+        }
+        {
+            let st = step.clone();
+            fwd_btn.connect_clicked(move |_| st(frame_len));
+        }
+        {
+            let b = bridge.clone();
+            let sp = set_playing.clone();
+            start_btn.connect_clicked(move |_| {
+                sp(false);
+                b.timeline_seek_output(0.0);
             });
         }
         {
-            let tl = timeline.clone();
-            split_btn.connect_clicked(move |_| tl.split());
-        }
-        {
-            let tl = timeline.clone();
-            zoom_btn.connect_clicked(move |_| tl.add_zoom());
-        }
-        {
-            let tl = timeline.clone();
-            speed_btn.connect_clicked(move |_| tl.add_speed());
+            let b = bridge.clone();
+            let sp = set_playing.clone();
+            end_btn.connect_clicked(move |_| {
+                sp(false);
+                b.timeline_seek_output(f64::MAX);
+            });
         }
         {
             let s = state.clone();
@@ -541,17 +632,108 @@ impl VideoEditorWindowManager {
             });
         }
 
+        // Editing shortcuts. Capture phase so a focused button never swallows Space; skipped while
+        // typing in a text field (caption editing, search, …).
         let key_ctl = gtk4::EventControllerKey::new();
+        key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         {
-            let p_c = playing.clone();
-            let lt = last_tick.clone();
-            let pb = play_btn.clone();
-            key_ctl.connect_key_pressed(move |_, k, _, _| {
-                if k == gdk::Key::space {
-                    let next = !p_c.get();
-                    p_c.set(next);
-                    *lt.borrow_mut() = Instant::now();
-                    pb.set_label(if next { "Pause" } else { "Play" });
+            let win_c = win.clone();
+            let tp = toggle_play.clone();
+            let st = step.clone();
+            let tl = timeline.clone();
+            let b = bridge.clone();
+            let sp = set_playing.clone();
+            let undo = undo_btn.clone();
+            let redo = redo_btn.clone();
+            let save = save_btn.clone();
+            let export = export_btn.clone();
+            key_ctl.connect_key_pressed(move |_, key, _, mods| {
+                if let Some(focus) = gtk4::prelude::GtkWindowExt::focus(&win_c)
+                    && (focus.is::<gtk4::Text>() || focus.is::<gtk4::TextView>())
+                {
+                    return glib::Propagation::Proceed;
+                }
+                let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+                let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+                let key = key.to_lower();
+                let handled = match key {
+                    gdk::Key::space if !ctrl => {
+                        tp();
+                        true
+                    }
+                    gdk::Key::z if ctrl && shift => {
+                        redo.emit_clicked();
+                        true
+                    }
+                    gdk::Key::z if ctrl => {
+                        undo.emit_clicked();
+                        true
+                    }
+                    gdk::Key::y if ctrl => {
+                        redo.emit_clicked();
+                        true
+                    }
+                    gdk::Key::s if ctrl => {
+                        save.emit_clicked();
+                        true
+                    }
+                    gdk::Key::e if ctrl => {
+                        export.emit_clicked();
+                        true
+                    }
+                    _ if ctrl => false,
+                    gdk::Key::s => {
+                        sp(false);
+                        tl.split();
+                        true
+                    }
+                    gdk::Key::i | gdk::Key::bracketleft => {
+                        sp(false);
+                        tl.trim_in();
+                        true
+                    }
+                    gdk::Key::o | gdk::Key::bracketright => {
+                        sp(false);
+                        tl.trim_out();
+                        true
+                    }
+                    gdk::Key::x => {
+                        sp(false);
+                        tl.cut_range();
+                        true
+                    }
+                    gdk::Key::Delete | gdk::Key::BackSpace | gdk::Key::KP_Delete => {
+                        sp(false);
+                        tl.delete_selection();
+                        true
+                    }
+                    gdk::Key::plus | gdk::Key::KP_Add => {
+                        sp(false);
+                        tl.request_add_clip();
+                        true
+                    }
+                    gdk::Key::Left => {
+                        st(if shift { -1.0 } else { -frame_len });
+                        true
+                    }
+                    gdk::Key::Right => {
+                        st(if shift { 1.0 } else { frame_len });
+                        true
+                    }
+                    gdk::Key::Home => {
+                        sp(false);
+                        b.timeline_seek_output(0.0);
+                        true
+                    }
+                    gdk::Key::End => {
+                        sp(false);
+                        b.timeline_seek_output(f64::MAX);
+                        true
+                    }
+                    gdk::Key::Escape => tl.clear_range(),
+                    _ => false,
+                };
+                if handled {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
@@ -560,6 +742,8 @@ impl VideoEditorWindowManager {
         }
         win.add_controller(key_ctl);
 
+        // Playback pump: advances the *output* clock so trimmed-out footage and gaps are skipped and
+        // speed segments play at their rate; stops at the end.
         {
             let prev = preview.clone();
             let area = preview_area.clone();
@@ -570,6 +754,7 @@ impl VideoEditorWindowManager {
             let tl = timeline.clone();
             let au = audio.clone();
             let alive = pump_alive.clone();
+            let sp = set_playing.clone();
             glib::timeout_add_local(Duration::from_millis(33), move || {
                 if !alive.get() {
                     return glib::ControlFlow::Break;
@@ -581,21 +766,33 @@ impl VideoEditorWindowManager {
                     let now = Instant::now();
                     let dt = now.duration_since(*lt.borrow()).as_secs_f64().min(0.1);
                     *lt.borrow_mut() = now;
-                    let (new_t, muted, vol, src_t) = {
-                        let mut g = s.lock().unwrap();
-                        let max_t = g.timeline_duration().max(0.1);
-                        let mut nt = g.playhead + dt;
-                        if nt >= max_t {
-                            nt = 0.0;
-                        }
-                        g.seek(nt);
-                        let st = g.source_context_at(nt).map(|(_, st)| st);
-                        (nt, g.is_muted, g.export_settings.audio_volume, st)
+                    let (finished, muted, vol, audio_src, rate) = {
+                        let mut g = s.lock().unwrap_or_else(|e| e.into_inner());
+                        let end = g.output_duration();
+                        let out = g.output_time_at(g.playhead) + dt;
+                        let finished = out >= end - 1e-3;
+                        let t = g.timeline_time_at_output(out.min((end - 1e-3).max(0.0)));
+                        g.seek(t);
+                        let t = g.playhead;
+                        // Only the main recording has a preview audio track.
+                        let audio_src = g
+                            .source_context_at(t)
+                            .filter(|(clip, _)| clip.is_primary())
+                            .map(|(_, src)| src);
+                        let rate = g.playback_rate_at(t);
+                        (
+                            finished,
+                            g.is_muted,
+                            g.export_settings.audio_volume,
+                            audio_src,
+                            rate,
+                        )
                     };
-                    if let Some(a) = au.borrow_mut().as_mut() {
-                        a.sync(src_t, 1.0, if muted { 0.0 } else { vol });
+                    if finished {
+                        sp(false);
+                    } else if let Some(a) = au.borrow_mut().as_mut() {
+                        a.sync(audio_src, rate, if muted { 0.0 } else { vol });
                     }
-                    let _ = new_t;
                     b.request_frame();
                     tl.follow_playhead();
                 }

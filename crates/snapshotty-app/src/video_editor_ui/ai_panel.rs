@@ -308,27 +308,90 @@ pub fn build_ai_inspector(
     }
     vbox.append(&labeled_row("Volume", &vol_scale));
 
-    let q_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
-    for (lbl, q) in [
+    // Output quality and size. Dropdowns show the current choice and change one setting each.
+    const QUALITIES: [(&str, ExportQuality); 3] = [
         ("High", ExportQuality::High),
         ("Medium", ExportQuality::Medium),
-        ("Low", ExportQuality::Low),
-    ] {
-        let b = gtk4::Button::with_label(lbl);
+        ("Low (smallest file)", ExportQuality::Low),
+    ];
+    const SIZES: [(&str, ExportDimensionPreset); 9] = [
+        ("Original", ExportDimensionPreset::Original),
+        ("16:9 Landscape", ExportDimensionPreset::Ratio16x9),
+        ("9:16 Vertical", ExportDimensionPreset::Ratio9x16),
+        ("1:1 Square", ExportDimensionPreset::Ratio1x1),
+        ("4:3", ExportDimensionPreset::Ratio4x3),
+        ("80% size", ExportDimensionPreset::Percent80),
+        ("60% size", ExportDimensionPreset::Percent60),
+        ("50% size", ExportDimensionPreset::Percent50),
+        ("30% size", ExportDimensionPreset::Percent30),
+    ];
+    let (cur_quality, cur_size, is_gif) = {
+        let g = state.lock().unwrap();
+        (
+            g.export_settings.quality,
+            g.export_settings.dimension_preset,
+            g.is_gif,
+        )
+    };
+    // GIF export only scales; aspect-ratio frames would stretch it.
+    let sizes: Rc<Vec<(&str, ExportDimensionPreset)>> = Rc::new(
+        SIZES
+            .iter()
+            .copied()
+            .filter(|(_, d)| !is_gif || d.aspect_ratio().is_none())
+            .collect(),
+    );
+    let quality_dd = gtk4::DropDown::from_strings(&QUALITIES.map(|(l, _)| l));
+    quality_dd.set_selected(
+        QUALITIES
+            .iter()
+            .position(|(_, q)| *q == cur_quality)
+            .unwrap_or(0) as u32,
+    );
+    {
         let s = state.clone();
         let cb = on_state_edited.clone();
-        b.connect_clicked(move |_| {
+        quality_dd.connect_selected_notify(move |dd| {
+            let Some((_, q)) = QUALITIES.get(dd.selected() as usize) else {
+                return;
+            };
             if let Ok(mut g) = s.lock() {
                 let mut es = g.export_settings.clone();
-                es.quality = q;
-                es.dimension_preset = ExportDimensionPreset::Original;
+                es.quality = *q;
                 g.set_export_settings(es);
             }
             cb();
         });
-        q_row.append(&b);
     }
-    vbox.append(&q_row);
+    vbox.append(&labeled_row("Quality", &quality_dd));
+
+    let labels: Vec<&str> = sizes.iter().map(|(l, _)| *l).collect();
+    let size_dd = gtk4::DropDown::from_strings(&labels);
+    match sizes.iter().position(|(_, d)| *d == cur_size) {
+        Some(i) => size_dd.set_selected(i as u32),
+        // A preset this menu does not list (e.g. from an older session): leave it untouched.
+        None => size_dd.set_selected(gtk4::INVALID_LIST_POSITION),
+    }
+    size_dd.set_tooltip_text(Some(
+        "Aspect ratios fit the video inside the new frame. Percentages scale it down.",
+    ));
+    {
+        let s = state.clone();
+        let cb = on_state_edited.clone();
+        let sizes = sizes.clone();
+        size_dd.connect_selected_notify(move |dd| {
+            let Some((_, d)) = sizes.get(dd.selected() as usize) else {
+                return;
+            };
+            if let Ok(mut g) = s.lock() {
+                let mut es = g.export_settings.clone();
+                es.dimension_preset = *d;
+                g.set_export_settings(es);
+            }
+            cb();
+        });
+    }
+    vbox.append(&labeled_row("Size", &size_dd));
 
     // ---- 4. AI Transcription & Captions ----
     vbox.append(&heading("Transcript & Captions"));

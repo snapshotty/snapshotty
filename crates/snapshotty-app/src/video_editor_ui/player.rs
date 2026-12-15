@@ -776,7 +776,8 @@ impl AudioPreview {
             self.seek(src, rate);
             let _ = self.pipeline.set_state(gst::State::Playing);
             self.playing = true;
-        } else if (rate - self.last_rate).abs() > 1e-6 || drift > 0.35 {
+        } else if (rate - self.last_rate).abs() > 1e-6 || drift > 0.15 {
+            // 0.15 s: small enough that cut-out audio is skipped, large enough to ignore timer jitter.
             self.seek(src, rate);
         }
     }

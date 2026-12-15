@@ -727,6 +727,7 @@ struct BaselineSnapshot {
     motion_blur_settings: VideoEditorMotionBlurSettings,
     captions: VideoEditorCaptions,
     gif_target_dimensions: (u32, u32),
+    gif_trim: (f64, f64),
 }
 
 /// Complete authoring state for the Snapshotty Video Editor.
@@ -923,6 +924,7 @@ impl VideoEditorState {
             motion_blur_settings,
             captions: captions.clone(),
             gif_target_dimensions: gif_dims,
+            gif_trim: (0.0, probe.duration_seconds),
         };
 
         let mut viewport = TimelineViewport::default();
@@ -1060,6 +1062,17 @@ impl VideoEditorState {
         if self.is_gif {
             let sz = self.export_settings.export_size(self.natural_size);
             self.gif_target_dimensions = (sz.width.round() as u32, sz.height.round() as u32);
+            if let Some((start, end)) = session.gif_trim
+                && start.is_finite()
+                && end.is_finite()
+            {
+                let start = start.clamp(0.0, self.duration);
+                let end = end.clamp(0.0, self.duration);
+                if end - start >= Self::MIN_GIF_TRIM_DURATION - 1e-6 {
+                    self.gif_trim_start = start;
+                    self.gif_trim_end = end;
+                }
+            }
         }
 
         self.rebuild_auto_focus_paths();
@@ -1184,6 +1197,116 @@ impl VideoEditorState {
         let placements = self.placements();
         let active = TimelineSequence::active_placement_at(timeline_time, &placements)?;
         Some((active.clip.clone(), active.source_time_at(timeline_time)))
+    }
+
+    // -------------------------------------------------------------------------
+    // Playback clock (structural timeline <-> exported output time)
+    // -------------------------------------------------------------------------
+
+    /// Converts a structural timeline time to the exported output clock: trimmed-out footage is skipped
+    /// and speed segments are applied. Times over trimmed-out footage resolve to the next active frame.
+    pub fn output_time_at(&self, timeline_time: f64) -> f64 {
+        if self.is_gif {
+            return (timeline_time - self.gif_trim_start).clamp(0.0, self.playable_duration());
+        }
+        let placements = self.placements();
+        let t = TimelineSequence::normalized_timeline_time(timeline_time, &placements);
+        let Some(structural) = TimelineSequence::active_placement_at(t, &placements) else {
+            return 0.0;
+        };
+        let source = structural.source_time_at(t);
+        let playable = self.playable_placements();
+        let Some(p) = playable.iter().find(|p| p.clip.id == structural.clip.id) else {
+            return 0.0;
+        };
+        let seq = p.start + (source - p.clip.source_start).clamp(0.0, p.duration());
+        self.sequence_map().to_output(seq)
+    }
+
+    /// Inverse of [`Self::output_time_at`]: the structural timeline time shown at `output_time`.
+    pub fn timeline_time_at_output(&self, output_time: f64) -> f64 {
+        if self.is_gif {
+            return (self.gif_trim_start + output_time.max(0.0)).min(self.gif_trim_end);
+        }
+        let seq = self.sequence_map().to_sequence(output_time.max(0.0));
+        let playable = self.playable_placements();
+        let Some(p) = TimelineSequence::placement_at(seq, &playable) else {
+            return 0.0;
+        };
+        let source = p.source_time_at(seq);
+        let structural = self.placements();
+        structural
+            .iter()
+            .find(|sp| sp.clip.id == p.clip.id)
+            .map_or(0.0, |sp| sp.sequence_time_at_source(source))
+    }
+
+    /// Constant frame rate for rendered exports and frame stepping. Screen recordings are
+    /// variable-frame-rate (frames are only written when the screen changes), so their low *average*
+    /// rate must never become the output rate.
+    pub fn output_frame_rate(&self) -> f64 {
+        if self.frame_rate.is_finite() && self.frame_rate >= 23.0 {
+            self.frame_rate.min(120.0)
+        } else {
+            30.0
+        }
+    }
+
+    /// Playback speed multiplier in effect at structural `timeline_time` (1.0 outside speed segments).
+    pub fn playback_rate_at(&self, timeline_time: f64) -> f64 {
+        if self.is_gif {
+            return 1.0;
+        }
+        let map = self.sequence_map();
+        map.rate_at_sequence(map.to_sequence(self.output_time_at(timeline_time)))
+    }
+
+    // -------------------------------------------------------------------------
+    // GIF trim
+    // -------------------------------------------------------------------------
+
+    /// Shortest GIF that trimming may leave.
+    pub const MIN_GIF_TRIM_DURATION: f64 = 0.1;
+
+    /// Active GIF range `(start, end)` in seconds.
+    pub fn gif_trim(&self) -> (f64, f64) {
+        (self.gif_trim_start, self.gif_trim_end)
+    }
+
+    /// Moves the GIF in and/or out point (clamped so at least
+    /// [`Self::MIN_GIF_TRIM_DURATION`] remains). Returns `true` when anything changed.
+    pub fn set_gif_trim(&mut self, start: Option<f64>, end: Option<f64>) -> bool {
+        if !self.is_gif {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(start) = start.filter(|v| v.is_finite()) {
+            let new = start.clamp(
+                0.0,
+                (self.gif_trim_end - Self::MIN_GIF_TRIM_DURATION).max(0.0),
+            );
+            if (new - self.gif_trim_start).abs() > 1e-6 {
+                let old = std::mem::replace(&mut self.gif_trim_start, new);
+                self.record_action(EditorAction::TrimStart { old, new });
+                changed = true;
+            }
+        }
+        if let Some(end) = end.filter(|v| v.is_finite()) {
+            let new = end.clamp(
+                (self.gif_trim_start + Self::MIN_GIF_TRIM_DURATION).min(self.duration),
+                self.duration,
+            );
+            if (new - self.gif_trim_end).abs() > 1e-6 {
+                let old = std::mem::replace(&mut self.gif_trim_end, new);
+                self.record_action(EditorAction::TrimEnd { old, new });
+                changed = true;
+            }
+        }
+        if changed {
+            self.playhead = self.playhead.clamp(self.gif_trim_start, self.gif_trim_end);
+            self.refresh_unsaved_changes();
+        }
+        changed
     }
 
     // -------------------------------------------------------------------------
@@ -2431,13 +2554,15 @@ impl VideoEditorState {
             motion_blur_settings: self.motion_blur_settings,
             captions: self.captions.clone(),
             gif_target_dimensions: self.gif_target_dimensions,
+            gif_trim: (self.gif_trim_start, self.gif_trim_end),
         }
     }
 
     fn refresh_unsaved_changes(&mut self) {
         if self.is_gif {
-            self.has_unsaved_changes =
-                self.gif_target_dimensions != self.baseline.gif_target_dimensions;
+            self.has_unsaved_changes = self.gif_target_dimensions
+                != self.baseline.gif_target_dimensions
+                || (self.gif_trim_start, self.gif_trim_end) != self.baseline.gif_trim;
             return;
         }
         self.has_unsaved_changes = self.current_snapshot() != self.baseline;

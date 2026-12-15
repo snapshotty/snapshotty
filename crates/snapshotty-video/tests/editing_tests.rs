@@ -1,0 +1,264 @@
+//! Trim / cut / playback-clock regressions for the Video Studio.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use snapshotty_core::Size;
+use snapshotty_video::{MediaProbeInfo, TimelineSequence, VideoEditorExporter, VideoEditorState};
+
+fn generate_synthetic_mp4(path: &Path, duration_sec: f64) {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc=duration={duration_sec}:size=320x240:rate=20"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("sine=frequency=440:duration={duration_sec}:sample_rate=48000"),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+        ])
+        .arg(path)
+        .output()
+        .expect("ffmpeg must be installed");
+    assert!(
+        out.status.success(),
+        "synthetic mp4 generation failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn ten_second_state() -> VideoEditorState {
+    let probe = MediaProbeInfo {
+        duration_seconds: 10.0,
+        natural_size: Size::new(1280.0, 720.0),
+        frame_rate: 30.0,
+        audio_track_ids: vec![1],
+        is_gif: false,
+        gif_frame_count: 0,
+        file_size_bytes: 1_000_000,
+    };
+    VideoEditorState::from_probe(PathBuf::from("/tmp/primary.mp4"), probe, None)
+}
+
+/// Mirrors the editor's playback pump: advance the output clock, map back to the timeline.
+fn play_through(state: &mut VideoEditorState, dt: f64) -> Vec<f64> {
+    let mut visited = vec![state.playhead];
+    let end = state.output_duration();
+    for _ in 0..10_000 {
+        // Exactly like the window's pump: recompute the clock from the playhead every tick.
+        let out = state.output_time_at(state.playhead) + dt;
+        if out >= end {
+            break;
+        }
+        let t = state.timeline_time_at_output(out);
+        state.seek(t);
+        visited.push(state.playhead);
+    }
+    visited
+}
+
+#[test]
+fn playback_clock_skips_trimmed_footage_instead_of_sticking() {
+    let mut state = ten_second_state();
+    let (first, second) = state.split_clip_at(4.0).unwrap();
+    // Keep [1.0, 3.0] of the first clip and [6.0, 10.0] of the second.
+    assert!(state.trim_clip(first, Some(1.0), Some(3.0)));
+    assert!(state.trim_clip(second, Some(6.0), None));
+    assert!((state.output_duration() - 6.0).abs() < 1e-6);
+
+    state.seek(0.0);
+    let visited = play_through(&mut state, 1.0 / 30.0);
+    let last = *visited.last().unwrap();
+    assert!(last > 9.8, "playback must reach the end, stopped at {last}");
+    // Never shows trimmed-out footage.
+    let placements = state.placements();
+    for t in &visited {
+        assert!(
+            TimelineSequence::active_placement_at(*t, &placements).is_some(),
+            "playhead {t} landed on trimmed-out footage"
+        );
+        assert!(
+            !(3.0..6.0).contains(t),
+            "playhead {t} inside the removed gap"
+        );
+    }
+
+    // Round trip and clock values.
+    assert!((state.output_time_at(1.0) - 0.0).abs() < 1e-3);
+    assert!((state.output_time_at(6.0) - 2.0).abs() < 1e-3);
+    assert!((state.timeline_time_at_output(2.5) - 6.5).abs() < 1e-3);
+    assert!((state.output_time_at(state.timeline_time_at_output(4.2)) - 4.2).abs() < 1e-3);
+}
+
+#[test]
+fn playback_clock_follows_speed_segments() {
+    let mut state = ten_second_state();
+    state
+        .add_speed_range(2.0..=6.0, 2.0)
+        .expect("speed segment");
+    // [2, 6] at 2x -> 2 s of output; total 6 + 2 = 8 s.
+    assert!((state.output_duration() - 8.0).abs() < 1e-3);
+    assert!((state.playback_rate_at(3.0) - 2.0).abs() < 1e-6);
+    assert!((state.playback_rate_at(7.0) - 1.0).abs() < 1e-6);
+    assert!((state.timeline_time_at_output(3.0) - 4.0).abs() < 1e-3);
+    assert!((state.output_time_at(6.0) - 4.0).abs() < 1e-3);
+}
+
+#[test]
+fn export_after_deleting_the_first_part_drops_that_footage() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rec.mp4");
+    generate_synthetic_mp4(&src, 4.0);
+
+    let mut state = VideoEditorState::open(&src, None).unwrap();
+    let (first, _) = state.split_clip_at(1.5).unwrap();
+    assert!(state.delete_clip(first));
+    assert_eq!(state.clips.len(), 1);
+
+    let out = dir.path().join("out.mp4");
+    VideoEditorExporter::export(&state, &out, None).unwrap();
+    let probe = MediaProbeInfo::probe(&out).unwrap();
+    assert!(
+        (probe.duration_seconds - 2.5).abs() < 0.2,
+        "expected ~2.5 s, got {}",
+        probe.duration_seconds
+    );
+}
+
+#[test]
+fn export_of_a_trimmed_recording_keeps_only_the_trimmed_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("rec.mp4");
+    generate_synthetic_mp4(&src, 4.0);
+
+    let mut state = VideoEditorState::open(&src, None).unwrap();
+    let id = state.clips[0].id;
+    assert!(state.trim_clip(id, Some(0.5), Some(2.0)));
+    let out = dir.path().join("out.mp4");
+    VideoEditorExporter::export(&state, &out, None).unwrap();
+    let probe = MediaProbeInfo::probe(&out).unwrap();
+    assert!(
+        (probe.duration_seconds - 1.5).abs() < 0.2,
+        "expected ~1.5 s, got {}",
+        probe.duration_seconds
+    );
+}
+
+#[test]
+fn gif_trim_exports_only_the_kept_frames_and_undoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let src_mp4 = dir.path().join("src.mp4");
+    generate_synthetic_mp4(&src_mp4, 2.0);
+    let src_gif = dir.path().join("anim.gif");
+    snapshotty_media::GifConverter::convert_video_to_gif(
+        &src_mp4,
+        &src_gif,
+        Some(10),
+        Some(160),
+        None,
+    )
+    .unwrap();
+
+    let mut state = VideoEditorState::open(&src_gif, None).unwrap();
+    assert!(state.is_gif);
+    let full = state.duration;
+    assert!(state.set_gif_trim(Some(0.5), Some(1.5)));
+    assert!(state.has_unsaved_changes);
+    assert_eq!(state.gif_trim(), (0.5, 1.5));
+    assert!((state.output_duration() - 1.0).abs() < 1e-6);
+    // In point can never pass the out point.
+    assert!(state.set_gif_trim(Some(5.0), None));
+    assert!((state.gif_trim().0 - (1.5 - VideoEditorState::MIN_GIF_TRIM_DURATION)).abs() < 1e-6);
+    assert!(state.undo());
+    assert_eq!(state.gif_trim(), (0.5, 1.5));
+
+    let out = dir.path().join("trimmed.gif");
+    VideoEditorExporter::export(&state, &out, None).unwrap();
+    let probe = MediaProbeInfo::probe(&out).unwrap();
+    assert!(probe.is_gif);
+    assert!(
+        (probe.duration_seconds - 1.0).abs() < 0.15,
+        "expected ~1.0 s GIF, got {}",
+        probe.duration_seconds
+    );
+    assert!(probe.gif_frame_count < state.gif_frame_count);
+
+    // Undo everything -> untrimmed again.
+    assert!(state.undo());
+    assert!(state.undo());
+    assert_eq!(state.gif_trim(), (0.0, full));
+    assert!(!state.has_unsaved_changes);
+}
+
+/// Screen recordings only write frames when the screen changes; this builds one with a 2.5 s gap.
+fn generate_sparse_vfr_mp4(path: &Path) {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=4:size=320x240:rate=30",
+            "-vf",
+            "select='lt(t\\,1)+gte(t\\,3.5)'",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .output()
+        .expect("ffmpeg must be installed");
+    assert!(
+        out.status.success(),
+        "sparse mp4 generation failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn trimming_a_variable_frame_rate_recording_keeps_the_full_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("sparse.mp4");
+    generate_sparse_vfr_mp4(&src);
+
+    // Trim ending inside the frame gap: a plain -ss/-to cut used to end at the last written frame.
+    let mut state = VideoEditorState::open(&src, None).unwrap();
+    let id = state.clips[0].id;
+    assert!(state.trim_clip(id, Some(0.5), Some(3.0)));
+    let out = dir.path().join("trim.mp4");
+    VideoEditorExporter::export(&state, &out, None).unwrap();
+    let got = MediaProbeInfo::probe(&out).unwrap().duration_seconds;
+    assert!((got - 2.5).abs() < 0.1, "expected ~2.5 s, got {got}");
+
+    // In point inside the gap: the held frame must start the clip, not the next written one.
+    let mut state = VideoEditorState::open(&src, None).unwrap();
+    let (first, _) = state.split_clip_at(2.0).unwrap();
+    assert!(state.delete_clip(first));
+    let out = dir.path().join("tail.mp4");
+    VideoEditorExporter::export(&state, &out, None).unwrap();
+    let got = MediaProbeInfo::probe(&out).unwrap().duration_seconds;
+    assert!((got - 2.0).abs() < 0.1, "expected ~2.0 s, got {got}");
+}

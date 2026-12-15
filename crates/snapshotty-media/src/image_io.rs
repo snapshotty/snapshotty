@@ -495,6 +495,19 @@ impl GifResizer {
         height: u32,
         progress_cb: Option<&dyn Fn(f64)>,
     ) -> MediaResult<()> {
+        Self::resize_gif_range(input_gif, output_gif, width, height, None, progress_cb)
+    }
+
+    /// Like [`Self::resize_gif`], keeping only frames shown inside `range` (`(start, end)` seconds).
+    /// Frames straddling either edge are kept with their delay shortened to the visible part.
+    pub fn resize_gif_range(
+        input_gif: &Path,
+        output_gif: &Path,
+        width: u32,
+        height: u32,
+        range: Option<(f64, f64)>,
+        progress_cb: Option<&dyn Fn(f64)>,
+    ) -> MediaResult<()> {
         let target_w = u16::try_from(width.max(1))
             .map_err(|_| MediaError::GifConversionFailed("width exceeds u16".to_string()))?;
         let target_h = u16::try_from(height.max(1))
@@ -523,6 +536,7 @@ impl GifResizer {
 
         let mut canvas = RgbaImage::new(src_w, src_h);
         let mut frames = Vec::new();
+        let mut elapsed_cs: u64 = 0;
 
         while let Some(frame) = decoder
             .read_next_frame()
@@ -570,6 +584,29 @@ impl GifResizer {
                 canvas: canvas.clone(),
                 delay: frame.delay,
             });
+            // Frame timing in hundredths of a second (GIF delay units).
+            if let Some((start, end)) = range {
+                let delay = frame.delay;
+                let frame_start = elapsed_cs;
+                elapsed_cs += u64::from(delay);
+                let (s_cs, e_cs) = ((start * 100.0).round() as i64, (end * 100.0).round() as i64);
+                let (f0, f1) = (frame_start as i64, elapsed_cs as i64);
+                let keep = if delay == 0 {
+                    f0 >= s_cs && f0 < e_cs
+                } else {
+                    f1 > s_cs && f0 < e_cs
+                };
+                if keep {
+                    if delay > 0 {
+                        let visible = (f1.min(e_cs) - f0.max(s_cs)).max(1);
+                        if let Some(last) = frames.last_mut() {
+                            last.delay = u16::try_from(visible).unwrap_or(u16::MAX);
+                        }
+                    }
+                } else {
+                    frames.pop();
+                }
+            }
 
             match frame.dispose {
                 DisposalMethod::Background => {
@@ -596,9 +633,11 @@ impl GifResizer {
         }
 
         if frames.is_empty() {
-            return Err(MediaError::GifConversionFailed(
-                "no frames decoded from input GIF".to_string(),
-            ));
+            return Err(MediaError::GifConversionFailed(if range.is_some() {
+                "the trimmed range contains no GIF frames".to_string()
+            } else {
+                "no frames decoded from input GIF".to_string()
+            }));
         }
 
         if let Some(parent) = output_gif.parent()
