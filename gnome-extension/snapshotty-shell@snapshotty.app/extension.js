@@ -7,6 +7,10 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+
+// `Id` the Snapshotty StatusNotifierItem advertises; used to place the recording controls beside it.
+const TRAY_ITEM_ID = 'snapshotty';
 
 const DBUS_IFACE_XML = `
 <node>
@@ -52,6 +56,13 @@ const DBUS_IFACE_XML = `
     <method name="PromoteWindowAbove">
       <arg type="s" direction="in" name="title_prefix"/>
     </method>
+    <method name="ShowRecordingControls">
+      <arg type="b" direction="in" name="paused"/>
+    </method>
+    <method name="HideRecordingControls"/>
+    <signal name="RecordingControlActivated">
+      <arg type="s" name="action"/>
+    </signal>
     <signal name="PointerButtonEvent">
       <arg type="i" name="x"/>
       <arg type="i" name="y"/>
@@ -97,6 +108,7 @@ export default class SnapshottyShellExtension extends Extension {
 
     disable() {
         this.HideRecordingMask();
+        this.HideRecordingControls();
         if (this._windowCreatedId) {
             global.display.disconnect(this._windowCreatedId);
             this._windowCreatedId = null;
@@ -278,6 +290,141 @@ export default class SnapshottyShellExtension extends Extension {
             actor.destroy();
         }
         this._dimActors = [];
+    }
+
+    // ---- recording controls (pause/resume + stop & save) beside the Snapshotty tray icon ----------
+
+    // Async form only to learn the caller: the controls are removed if that client vanishes, so a crashed
+    // app never leaves stale buttons in the panel.
+    ShowRecordingControlsAsync([paused], invocation) {
+        this._watchControlsOwner(invocation.get_sender());
+        this._showRecordingControls(paused);
+        invocation.return_value(null);
+    }
+
+    _watchControlsOwner(sender) {
+        if (!sender || this._controlsOwner === sender)
+            return;
+        this._unwatchControlsOwner();
+        this._controlsOwner = sender;
+        this._controlsOwnerWatchId = Gio.bus_watch_name_on_connection(
+            Gio.DBus.session,
+            sender,
+            Gio.BusNameWatcherFlags.NONE,
+            null,
+            () => this.HideRecordingControls()
+        );
+    }
+
+    _unwatchControlsOwner() {
+        if (this._controlsOwnerWatchId) {
+            Gio.bus_unwatch_name(this._controlsOwnerWatchId);
+            this._controlsOwnerWatchId = 0;
+        }
+        this._controlsOwner = null;
+    }
+
+    _showRecordingControls(paused) {
+        if (!this._recControls) {
+            const pause = this._makeControlButton('snapshotty-rec-pause', () =>
+                this._recControls.paused ? 'resume' : 'pause');
+            const stop = this._makeControlButton('snapshotty-rec-stop', () => 'stop');
+            stop.icon.icon_name = 'media-playback-stop-symbolic';
+            stop.set_accessible_name('Stop and save recording');
+            this._recControls = {pause, stop, paused: null};
+            this._placeRecordingControls();
+        }
+        this._setControlsPaused(paused);
+    }
+
+    HideRecordingControls() {
+        this._unwatchControlsOwner();
+        if (!this._recControls)
+            return;
+        const {pause, stop} = this._recControls;
+        this._recControls = null;
+        pause.destroy();
+        stop.destroy();
+    }
+
+    _setControlsPaused(paused) {
+        const controls = this._recControls;
+        if (!controls || controls.paused === paused)
+            return;
+        controls.paused = paused;
+        controls.pause.icon.icon_name = paused
+            ? 'media-playback-start-symbolic'
+            : 'media-playback-pause-symbolic';
+        controls.pause.set_accessible_name(paused ? 'Resume recording' : 'Pause recording');
+    }
+
+    _makeControlButton(styleClass, actionFor) {
+        const button = new PanelMenu.Button(0.5, styleClass, true);
+        button.add_style_class_name(styleClass);
+        button.icon = new St.Icon({style_class: 'system-status-icon'});
+        button.add_child(button.icon);
+        const fire = () => {
+            const action = actionFor();
+            // Flip pause <-> resume right away; the app confirms the real state shortly after.
+            if (action === 'pause')
+                this._setControlsPaused(true);
+            else if (action === 'resume')
+                this._setControlsPaused(false);
+            this._dbusImpl?.emit_signal(
+                'RecordingControlActivated',
+                new GLib.Variant('(s)', [action])
+            );
+        };
+        button.connect('button-release-event', (_actor, event) => {
+            if (event.get_button() !== Clutter.BUTTON_PRIMARY)
+                return Clutter.EVENT_PROPAGATE;
+            fire();
+            return Clutter.EVENT_STOP;
+        });
+        button.connect('touch-event', (_actor, event) => {
+            if (event.type() !== Clutter.EventType.TOUCH_END)
+                return Clutter.EVENT_PROPAGATE;
+            fire();
+            return Clutter.EVENT_STOP;
+        });
+        button.connect('key-release-event', (_actor, event) => {
+            const key = event.get_key_symbol();
+            if (key !== Clutter.KEY_space && key !== Clutter.KEY_Return && key !== Clutter.KEY_KP_Enter)
+                return Clutter.EVENT_PROPAGATE;
+            fire();
+            return Clutter.EVENT_STOP;
+        });
+        return button;
+    }
+
+    // The panel actor of the Snapshotty AppIndicator icon, when the AppIndicator extension shows it.
+    _findTrayIcon() {
+        for (const [role, indicator] of Object.entries(Main.panel.statusArea)) {
+            if (!role.startsWith('appindicator-') || !indicator)
+                continue;
+            try {
+                if (indicator._indicator?.id === TRAY_ITEM_ID)
+                    return indicator;
+            } catch (_e) {}
+        }
+        return null;
+    }
+
+    // Inserts the buttons directly after the Snapshotty tray icon (in whatever box holds it, which also
+    // covers panels re-parented by other extensions), falling back to the start of the right box.
+    _placeRecordingControls() {
+        const {pause, stop} = this._recControls;
+        const trayIcon = this._findTrayIcon();
+        const anchor = trayIcon?.container;
+        const box = anchor?.get_parent();
+        if (box) {
+            const index = box.get_children().indexOf(anchor);
+            box.insert_child_at_index(pause.container, index + 1);
+            box.insert_child_at_index(stop.container, index + 2);
+            return;
+        }
+        Main.panel.addToStatusArea('snapshotty-rec-stop', stop, 0, 'right');
+        Main.panel.addToStatusArea('snapshotty-rec-pause', pause, 0, 'right');
     }
 
     PromoteWindowAbove(titlePrefix) {

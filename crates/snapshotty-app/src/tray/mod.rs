@@ -1,14 +1,17 @@
 //! StatusNotifierItem system tray (`ksni`): Cairo-drawn icons with state badges, a live recording clock in the
 //! title, left-click behavior and a context menu driven by `prefs.menu_bar` and `ctx.automations`.
 
+mod controls;
 mod icons;
 mod menu;
 
-pub use icons::{IconBadge, render_icon};
+pub use controls::ControlClick;
+pub use icons::{ControlGlyph, IconBadge, render_control_icon, render_icon};
 pub use menu::{BlueprintEntry, MenuAction, MenuInputs, build_blueprint, format_elapsed_title};
 
 use crate::state::{AppAction, AppContext};
 use anyhow::{Context as _, Result};
+use controls::RecordingControls;
 use icons::{CustomIconCache, ICON_SIZES};
 use snapshotty_config::{MenuBarIconStyle, MenuBarItemKind};
 use snapshotty_core::{DiagnosticLogCategory, DiagnosticLogLevel};
@@ -121,11 +124,10 @@ impl ksni::Tray for SnapshottyTray {
         }
     }
 
-    /// Left click: stop the recording when the floating bar is hidden, otherwise start an area capture.
+    /// `Activate` (a double-click on GNOME's AppIndicator host, where a single click opens the menu):
+    /// stops and saves any running recording, otherwise starts an area capture.
     fn activate(&mut self, _x: i32, _y: i32) {
-        let recording = self.ctx.is_recording.load(Ordering::SeqCst);
-        let bar_visible = self.ctx.prefs().recording.recording_hover_bar_visible;
-        if recording && !bar_visible {
+        if self.ctx.is_recording.load(Ordering::SeqCst) {
             self.ctx.dispatch(AppAction::StopRecording);
         } else {
             self.ctx.dispatch(AppAction::CaptureArea {
@@ -159,6 +161,8 @@ struct Inner {
     last: Mutex<TrayViewState>,
     icon_cache: Mutex<Option<(IconKey, Vec<ksni::Icon>)>>,
     custom: Mutex<CustomIconCache>,
+    /// Pause/resume + stop buttons shown beside the icon while recording.
+    controls: Mutex<RecordingControls>,
     stop: AtomicBool,
 }
 
@@ -247,6 +251,10 @@ impl Inner {
     /// Pushes the current state to the service when it changed (or `force`).
     fn push(&self, force: bool) {
         let view = self.build_view();
+        self.controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .sync(view.recording, view.paused);
         {
             let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
             if !force && *last == view {
@@ -260,6 +268,13 @@ impl Inner {
             tray.icons = icons;
         });
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = view;
+    }
+
+    fn hide_controls(&self) {
+        self.controls
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .hide();
     }
 
     fn log(&self, level: DiagnosticLogLevel, message: &str) {
@@ -331,6 +346,7 @@ impl SystemTrayHandle {
             }),
             icon_cache: Mutex::new(None),
             custom: Mutex::new(CustomIconCache::default()),
+            controls: Mutex::new(RecordingControls::new(Arc::clone(&ctx))),
             stop: AtomicBool::new(false),
         });
 
@@ -367,6 +383,7 @@ impl SystemTrayHandle {
     /// Stops the ticker and tears the StatusNotifierItem down.
     pub fn shutdown(&self) {
         self.inner.stop.store(true, Ordering::SeqCst);
+        self.inner.hide_controls();
         self.inner.handle.shutdown();
     }
 }
@@ -387,12 +404,14 @@ fn ticker_loop(inner: Arc<Inner>) {
             match actions.try_recv() {
                 Ok(AppAction::Quit) => {
                     inner.stop.store(true, Ordering::SeqCst);
+                    inner.hide_controls();
                     inner.handle.shutdown();
                     return;
                 }
                 Ok(_) | Err(TryRecvError::Lagged(_)) => {}
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Closed) => {
+                    inner.hide_controls();
                     inner.handle.shutdown();
                     return;
                 }

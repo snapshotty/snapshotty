@@ -1,10 +1,11 @@
 //! Cairo-drawn StatusNotifierItem icons (five built-in glyph styles + a custom PNG) with
-//! recording / paused / OCR / CLI badges.
+//! paused / OCR / CLI badges. While a recording is active (or paused) the whole button sits on a solid
+//! red background so it is obvious at a glance that the screen is being recorded.
 //!
 //! Everything in this module is pure drawing code that never touches GTK, so it is safe to run on the
 //! tray / ticker threads.
 
-use cairo::{Context, FillRule, Format, ImageSurface, LineCap, LineJoin};
+use cairo::{Context, FillRule, Format, ImageSurface, LineCap, LineJoin, Operator};
 use image::RgbaImage;
 use snapshotty_config::MenuBarIconStyle;
 use std::f64::consts::PI;
@@ -95,9 +96,102 @@ pub fn render_icon(
             };
             draw_glyph(&cr, glyph_style, size as f64);
         }
+        if matches!(badge, IconBadge::Recording | IconBadge::Paused) {
+            draw_recording_background(&cr, size as f64);
+        }
         draw_badge(&cr, badge, size as f64);
     }
     drop_context_and_export(surface, size)
+}
+
+/// Glyph for the stand-alone recording control tray items (used when the GNOME Shell extension cannot
+/// place its own panel buttons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ControlGlyph {
+    Pause,
+    Resume,
+    Stop,
+}
+
+/// Renders a pause / resume / stop control icon at `size` px.
+pub fn render_control_icon(glyph: ControlGlyph, size: i32) -> ksni::Icon {
+    let size = size.max(8);
+    let surface = ImageSurface::create(Format::ARgb32, size, size)
+        .expect("cairo image surface for tray icon");
+    if let Ok(cr) = Context::new(&surface) {
+        let u = size as f64 / 22.0;
+        cr.scale(u, u);
+        // Dark outline pass then the fill, matching the main glyphs.
+        for (ink, grow) in [((0.0, 0.0, 0.0, 0.42), 0.85), ((1.0, 1.0, 1.0, 1.0), 0.0)] {
+            let (r, g, b, a) = match (glyph, grow > 0.0) {
+                (ControlGlyph::Stop, false) => {
+                    (RECORDING_RED.0, RECORDING_RED.1, RECORDING_RED.2, 1.0)
+                }
+                _ => ink,
+            };
+            cr.set_source_rgba(r, g, b, a);
+            match glyph {
+                ControlGlyph::Pause => {
+                    rounded_rect(
+                        &cr,
+                        5.0 - grow,
+                        4.0 - grow,
+                        4.2 + grow * 2.0,
+                        14.0 + grow * 2.0,
+                        1.2,
+                    );
+                    rounded_rect(
+                        &cr,
+                        12.8 - grow,
+                        4.0 - grow,
+                        4.2 + grow * 2.0,
+                        14.0 + grow * 2.0,
+                        1.2,
+                    );
+                }
+                ControlGlyph::Resume => {
+                    cr.move_to(6.0 - grow, 3.6 - grow * 1.4);
+                    cr.line_to(18.2 + grow * 1.6, 11.0);
+                    cr.line_to(6.0 - grow, 18.4 + grow * 1.4);
+                    cr.close_path();
+                }
+                ControlGlyph::Stop => {
+                    rounded_rect(
+                        &cr,
+                        4.0 - grow,
+                        4.0 - grow,
+                        14.0 + grow * 2.0,
+                        14.0 + grow * 2.0,
+                        2.4,
+                    );
+                }
+            }
+            let _ = cr.fill();
+        }
+    }
+    drop_context_and_export(surface, size)
+}
+
+/// Red fill used for the whole button while recording.
+const RECORDING_RED: (f64, f64, f64) = (0.93, 0.20, 0.22);
+
+/// Paints a red rounded square *behind* whatever is already on the surface (glyph or custom image), so
+/// the button turns red during any kind of recording.
+fn draw_recording_background(cr: &Context, size: f64) {
+    let _ = cr.save();
+    cr.set_operator(Operator::DestOver);
+    cr.set_source_rgb(RECORDING_RED.0, RECORDING_RED.1, RECORDING_RED.2);
+    let inset = size * 0.02;
+    rounded_rect(
+        cr,
+        inset,
+        inset,
+        size - inset * 2.0,
+        size - inset * 2.0,
+        size * 0.26,
+    );
+    let _ = cr.fill();
+    let _ = cr.restore();
 }
 
 fn drop_context_and_export(mut surface: ImageSurface, size: i32) -> ksni::Icon {
@@ -292,12 +386,13 @@ fn rounded_rect(cr: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 // -----------------------------------------------------------------------------
 
 fn draw_badge(cr: &Context, badge: IconBadge, size: f64) {
-    if badge == IconBadge::None {
+    // Recording is shown by the red background itself; no corner badge needed.
+    if matches!(badge, IconBadge::None | IconBadge::Recording) {
         return;
     }
     let (cx, cy, r) = (size * 0.745, size * 0.745, size * 0.255);
     let color = match badge {
-        IconBadge::Recording => (0.93, 0.20, 0.22),
+        IconBadge::Recording => RECORDING_RED,
         IconBadge::Paused => (0.98, 0.69, 0.10),
         IconBadge::Ocr => (0.55, 0.36, 0.96),
         IconBadge::Cli => (0.23, 0.51, 0.96),
@@ -409,6 +504,114 @@ mod tests {
             IconBadge::from_flags(false, false, false, false),
             IconBadge::None
         );
+    }
+
+    /// Whether an ARGB pixel is opaque and clearly red.
+    fn is_red(p: &[u8; 4]) -> bool {
+        p[0] == 255 && p[1] > 200 && p[2] < 90 && p[3] < 90
+    }
+
+    fn red_pixels(icon: &ksni::Icon) -> usize {
+        icon.data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| is_red(p))
+            .count()
+    }
+
+    /// The top-centre edge pixel: outside every glyph and the corner badge, so it is only red when the
+    /// whole button background is red.
+    fn top_centre(icon: &ksni::Icon) -> [u8; 4] {
+        let off = ((icon.width / 2) * 4) as usize + (icon.width * 4) as usize;
+        icon.data[off..off + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn recording_and_paused_turn_the_whole_button_red() {
+        for style in STYLES {
+            let size = 32;
+            let plain = render_icon(style, IconBadge::None, None, size);
+            assert_eq!(red_pixels(&plain), 0, "{style:?} idle icon must not be red");
+            for badge in [IconBadge::Recording, IconBadge::Paused] {
+                let icon = render_icon(style, badge, None, size);
+                assert!(
+                    is_red(&top_centre(&icon)),
+                    "{style:?} {badge:?} background should be red"
+                );
+                assert!(red_pixels(&icon) > (size * size) as usize / 8);
+            }
+        }
+        // A custom image also gets the red background behind it.
+        let mut img = RgbaImage::new(32, 32);
+        for y in 20..28 {
+            for x in 8..24 {
+                img.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let custom = render_icon(
+            MenuBarIconStyle::Custom,
+            IconBadge::Recording,
+            Some(&img),
+            32,
+        );
+        assert!(is_red(&top_centre(&custom)));
+    }
+
+    #[test]
+    fn control_icons_are_distinct_and_stop_is_red() {
+        for size in ICON_SIZES {
+            let pause = render_control_icon(ControlGlyph::Pause, size);
+            let resume = render_control_icon(ControlGlyph::Resume, size);
+            let stop = render_control_icon(ControlGlyph::Stop, size);
+            for icon in [&pause, &resume, &stop] {
+                assert_eq!(icon.data.len(), (size * size * 4) as usize);
+                assert!(visible_pixels(icon) > 10);
+            }
+            assert_ne!(pause.data, resume.data);
+            assert_ne!(pause.data, stop.data);
+            assert_eq!(red_pixels(&pause), 0);
+            assert_eq!(red_pixels(&resume), 0);
+            assert!(red_pixels(&stop) > (size * size) as usize / 4);
+        }
+    }
+
+    /// Writes preview PNGs when `SNAPSHOTTY_TRAY_PREVIEW_DIR` is set (manual visual check only).
+    #[test]
+    fn dump_previews_when_requested() {
+        let Ok(dir) = std::env::var("SNAPSHOTTY_TRAY_PREVIEW_DIR") else {
+            return;
+        };
+        for style in STYLES {
+            for badge in [IconBadge::None, IconBadge::Recording, IconBadge::Paused] {
+                let icon = render_icon(style, badge, None, 48);
+                let rgba: Vec<u8> = icon
+                    .data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [p[1], p[2], p[3], p[0]])
+                    .collect();
+                let img = RgbaImage::from_raw(48, 48, rgba).unwrap();
+                img.save(format!("{dir}/{style:?}-{badge:?}.png")).unwrap();
+            }
+        }
+        for glyph in [
+            ControlGlyph::Pause,
+            ControlGlyph::Resume,
+            ControlGlyph::Stop,
+        ] {
+            let icon = render_control_icon(glyph, 48);
+            let rgba: Vec<u8> = icon
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[1], p[2], p[3], p[0]])
+                .collect();
+            let img = RgbaImage::from_raw(48, 48, rgba).unwrap();
+            img.save(format!("{dir}/control-{glyph:?}.png")).unwrap();
+        }
     }
 
     #[test]
