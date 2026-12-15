@@ -9,7 +9,7 @@ use crate::state::AppContext;
 use anyhow::{Context, Result, anyhow, bail};
 use image::{Rgba, RgbaImage};
 use serde_json::Value as Json;
-use snapshotty_core::{DisplayInfo, Rect};
+use snapshotty_core::{DisplayInfo, Point, Rect};
 use snapshotty_proto::{
     CliApp, CliDisplay, CliError, CliErrorCode, CliRect, CliWindow, CliWindowOwner,
     DisplayNamedSelector, DisplaySelector, WindowSelector,
@@ -558,6 +558,22 @@ impl X11 {
         self.property_u32(self.root, self.active_window, AtomEnum::WINDOW)
             .and_then(|v| v.first().copied())
             .filter(|id| *id != 0)
+    }
+
+    /// Moves the pointer to the absolute position (`x`, `y`) in root coordinates.
+    fn move_pointer(&self, x: i16, y: i16) -> Result<()> {
+        xtest::fake_input(
+            &self.conn,
+            x11rb::protocol::xproto::MOTION_NOTIFY_EVENT,
+            0, // absolute
+            0,
+            self.root,
+            x,
+            y,
+            0,
+        )?;
+        self.conn.flush()?;
+        Ok(())
     }
 
     fn scroll(&self, dy: f64) -> Result<()> {
@@ -1896,11 +1912,14 @@ impl DisplayBackend {
         bail!("could not inject scroll input ({})", errors.join("; "))
     }
 
-    fn portal_scroll(&self, dy: f64) -> Result<()> {
+    /// Runs `f` against the RemoteDesktop portal session, creating it (and asking the user once)
+    /// on first use. A failing call drops the session so the next call starts a fresh one.
+    fn with_remote_desktop<T>(
+        &self,
+        f: impl FnOnce(&RemoteDesktopState) -> std::result::Result<T, ashpd::Error>,
+    ) -> Result<T> {
         use ashpd::desktop::PersistMode;
-        use ashpd::desktop::remote_desktop::{
-            DeviceType, NotifyPointerAxisOptions, RemoteDesktop, SelectDevicesOptions,
-        };
+        use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
         let mut guard = self
             .remote_desktop
             .lock()
@@ -1949,18 +1968,74 @@ impl DisplayBackend {
         let state = guard
             .as_ref()
             .ok_or_else(|| anyhow!("no remote-desktop session"))?;
-        let result = portal_runtime().block_on(state.rd.notify_pointer_axis(
-            &state.session,
-            0.0,
-            dy,
-            NotifyPointerAxisOptions::default().set_finish(true),
-        ));
-        if let Err(e) = result {
-            *guard = None; // force a fresh session next time
-            bail!("{e}");
+        match f(state) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                *guard = None; // force a fresh session next time
+                bail!("{e}")
+            }
         }
-        Ok(())
     }
+
+    fn portal_scroll(&self, dy: f64) -> Result<()> {
+        use ashpd::desktop::remote_desktop::NotifyPointerAxisOptions;
+        self.with_remote_desktop(|state| {
+            portal_runtime().block_on(state.rd.notify_pointer_axis(
+                &state.session,
+                0.0,
+                dy,
+                NotifyPointerAxisOptions::default().set_finish(true),
+            ))
+        })
+    }
+
+    /// Moves the pointer by (`dx`, `dy`) logical pixels through the RemoteDesktop portal.
+    fn portal_pointer_move(&self, dx: f64, dy: f64) -> Result<()> {
+        use ashpd::desktop::remote_desktop::NotifyPointerMotionOptions;
+        self.with_remote_desktop(|state| {
+            portal_runtime().block_on(state.rd.notify_pointer_motion(
+                &state.session,
+                dx,
+                dy,
+                NotifyPointerMotionOptions::default(),
+            ))
+        })
+    }
+
+    /// Scrolls the content at `target` (global logical coordinates) by `dy`. Wheel events go to
+    /// whatever is under the pointer, so the pointer is first moved onto the content if it is
+    /// not there already (after clicking a button in the capture panel it is not).
+    pub fn scroll_at(&self, target: Rect, dy: f64) -> Result<()> {
+        let pointer = self.get_pointer().map(|(x, y, _)| (x, y));
+        if let Some((mx, my)) = plan_pointer_move(pointer, target) {
+            let moved = self.portal_pointer_move(mx, my).or_else(|portal_err| {
+                let (px, py) = pointer.unwrap_or_default();
+                let to = (f64::from(px) + mx, f64::from(py) + my);
+                match self.x11() {
+                    Some(x) => x.move_pointer(to.0.round() as i16, to.1.round() as i16),
+                    None => Err(portal_err),
+                }
+            });
+            if let Err(err) = moved {
+                tracing::debug!("could not move the pointer onto the scroll target: {err:#}");
+            }
+        }
+        self.inject_scroll_delta(dy)
+    }
+}
+
+/// How far to move the pointer so wheel events reach the content in `target`: `None` when the
+/// pointer is already over it (with a small margin) or its position is unknown, otherwise the
+/// relative move to the middle of the target.
+pub fn plan_pointer_move(pointer: Option<(i32, i32)>, target: Rect) -> Option<(f64, f64)> {
+    let (px, py) = pointer?;
+    let (px, py) = (f64::from(px), f64::from(py));
+    let inside = target.inset(8.0, 8.0);
+    if inside.width > 0.0 && inside.height > 0.0 && inside.contains_point(Point::new(px, py)) {
+        return None;
+    }
+    let c = target.center();
+    Some((c.x - px, c.y - py))
 }
 
 fn display_to_cli(d: &DisplayInfo) -> CliDisplay {
@@ -2030,5 +2105,32 @@ mod tests {
         assert_eq!(list[0].id, 1);
         assert!(list[0].is_main);
         assert_eq!(list[1].id, 2);
+    }
+}
+
+#[cfg(test)]
+mod scroll_target_tests {
+    use super::*;
+
+    #[test]
+    fn pointer_already_over_the_content_is_left_alone() {
+        let area = Rect::new(100.0, 100.0, 400.0, 300.0);
+        assert_eq!(plan_pointer_move(Some((300, 250)), area), None);
+        assert_eq!(plan_pointer_move(None, area), None, "position unknown");
+    }
+
+    #[test]
+    fn pointer_on_a_panel_outside_moves_to_the_middle() {
+        let area = Rect::new(100.0, 100.0, 400.0, 300.0);
+        // Resting on the capture panel below the area, as after clicking "Auto Scroll".
+        assert_eq!(
+            plan_pointer_move(Some((300, 450)), area),
+            Some((0.0, -200.0))
+        );
+        // On the edge itself counts as outside: the margin keeps wheel events off the border.
+        assert_eq!(
+            plan_pointer_move(Some((102, 250)), area),
+            Some((198.0, 0.0))
+        );
     }
 }

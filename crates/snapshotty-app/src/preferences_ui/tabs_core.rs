@@ -425,6 +425,13 @@ pub fn capture(env: &TabEnv) -> gtk4::Box {
     );
     k.switch_row(
         &area_card,
+        "Show hints in Scrolling Capture",
+        Some("A short how-to at the top of the scrolling capture panel"),
+        |p| p.capture.scrolling_show_hints,
+        |p, v| p.capture.scrolling_show_hints = v,
+    );
+    k.switch_row(
+        &area_card,
         "Show dimensions & helper HUD",
         None,
         |p| p.capture.show_selection_area_overlay,
