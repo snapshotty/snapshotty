@@ -1,3 +1,4 @@
+pub mod ai_describe;
 pub mod annotate_ui;
 pub mod backend;
 pub mod design_system;

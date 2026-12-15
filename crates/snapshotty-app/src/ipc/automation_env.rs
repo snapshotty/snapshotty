@@ -5,10 +5,7 @@ use crate::backend::{DisplayBackend, ScreenRecordingManager, SystemClipboard};
 use crate::history::upload_file_with_configured_provider;
 use crate::state::{AppAction, AppContext, RecordingStartMode};
 use image::DynamicImage;
-use snapshotty_agent::{
-    AgentProviderResolver, AgentProviderSelection, AgentRemoteDestination, AiDescribeRunner,
-    ConsentPromptCopy,
-};
+use snapshotty_agent::AgentProviderSelection;
 use snapshotty_annotate::{AnnotationSessionData, render_background_and_frame};
 use snapshotty_automations::{
     Automation, AutomationAiAnnotateConfig, AutomationAiProvider, AutomationAppSnapshot,
@@ -411,49 +408,8 @@ impl AutomationRunEnvironment for AppAutomationBridge {
                 AgentProviderSelection::from_persisted(&format!("cli:{kind}"))
             }
         };
-        let provider = AgentProviderResolver::resolve(
-            &selection,
-            &prefs.annotate,
-            &prefs.ocr_translate.ocr_custom_models,
-            |id| {
-                self.ctx
-                    .secrets
-                    .get("snapshotty.ai", &format!("ai_endpoint:{id}"))
-                    .ok()
-                    .flatten()
-            },
-            &self.ctx.agent_bridge,
-            &self.ctx.paths,
-            &self.ctx.endpoint_caps,
-            None,
-        )
-        .map_err(|e| AutomationStepError::Failed(e.to_string()))?;
-
-        let runner = AiDescribeRunner::new();
-        let mut consent = self
-            .ctx
-            .agent_consent
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_default();
-
-        let res = if interactive {
-            runner.run_interactive(
-                &*provider,
-                &img,
-                &config.prompt,
-                &mut consent,
-                confirm_remote_ai_consent,
-            )
-        } else {
-            runner.run_non_interactive(&*provider, &img, &config.prompt, &consent)
-        };
-        if let Ok(mut guard) = self.ctx.agent_consent.write() {
-            *guard = consent.clone();
-            self.ctx
-                .update_preferences(|p| consent.apply_to_preferences(&mut p.annotate));
-        }
-        res.map_err(|e| AutomationStepError::Failed(e.to_string()))
+        crate::ai_describe::describe_image(&self.ctx, &img, &config.prompt, &selection, interactive)
+            .map_err(AutomationStepError::Failed)
     }
 
     fn record_history(&self, path: &Path, kind: AutomationFileKind) {
@@ -497,10 +453,6 @@ impl AutomationRunEnvironment for AppAutomationBridge {
     ) -> Option<AutomationPickerChoice> {
         choices.first().cloned()
     }
-}
-
-fn confirm_remote_ai_consent(_dest: &AgentRemoteDestination, _copy: &ConsentPromptCopy) -> bool {
-    true
 }
 
 fn resolve_ocr_provider(

@@ -255,7 +255,7 @@ impl AppContext {
             automation_log,
             file_origins: Arc::new(AutomationFileOriginTracker::default()),
             agent_bridge: Arc::new(AgentBridge::new()),
-            agent_consent: RwLock::new(AgentRemoteConsent::default()),
+            agent_consent: RwLock::new(AgentRemoteConsent::from_preferences(&prefs.annotate)),
             endpoint_caps,
             logger,
             crash_sentinel,

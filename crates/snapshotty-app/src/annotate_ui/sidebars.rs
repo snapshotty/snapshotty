@@ -9,7 +9,7 @@ use crate::overlays::common::run_blocking;
 use crate::preferences_ui::ui_kit::asset_path;
 use crate::state::AppAction;
 use gtk4::prelude::*;
-use snapshotty_agent::{AgentProviderResolver, AgentProviderSelection, AiDescribeRunner};
+use snapshotty_agent::AgentProviderSelection;
 use snapshotty_annotate::{
     AnnotateColorPaletteStore, AnnotateColorRole, AnnotateEmojiCatalog, AnnotationArrangeAction,
     AspectRatioOption, BUNDLED_WALLPAPERS, BackgroundStyle, CanvasEffects, CanvasPreset,
@@ -617,41 +617,16 @@ pub fn build_right_sidebar(core: &Rc<EditorCore>) -> gtk4::ScrolledWindow {
             let out2 = out.clone();
             run_blocking(
                 move || {
-                    let prefs = ctx.prefs();
-                    let sel = AgentProviderSelection::from_persisted(&prefs.annotate.ai_provider);
-                    let prov = AgentProviderResolver::resolve(
-                        &sel,
-                        &prefs.annotate,
-                        &prefs.ocr_translate.ocr_custom_models,
-                        |id| {
-                            ctx.secrets
-                                .get("snapshotty.ai", &format!("ai_endpoint:{id}"))
-                                .ok()
-                                .flatten()
-                        },
-                        &ctx.agent_bridge,
-                        &ctx.paths,
-                        &ctx.endpoint_caps,
-                        None,
-                    );
-                    let Ok(p) = prov else {
-                        return "No AI provider configured".to_string();
-                    };
-                    let runner = AiDescribeRunner::new();
-                    let mut consent = ctx
-                        .agent_consent
-                        .read()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
-                    runner
-                        .run_interactive(
-                            &*p,
-                            &img,
-                            "Describe and analyze this screenshot concisely.",
-                            &mut consent,
-                            |_, _| true,
-                        )
-                        .unwrap_or_else(|e| format!("AI error: {e}"))
+                    let selection =
+                        AgentProviderSelection::from_persisted(&ctx.prefs().annotate.ai_provider);
+                    crate::ai_describe::describe_image(
+                        &ctx,
+                        &img,
+                        "Describe and analyze this screenshot concisely.",
+                        &selection,
+                        true,
+                    )
+                    .unwrap_or_else(|e| format!("AI error: {e}"))
                 },
                 move |res| out2.set_text(&res),
             );
