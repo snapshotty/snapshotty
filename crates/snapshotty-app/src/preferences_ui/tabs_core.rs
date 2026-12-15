@@ -816,6 +816,38 @@ pub fn quick_access(env: &TabEnv) -> gtk4::Box {
         |p, v| p.quick_access.drag_drop = v,
     );
 
+    let presets = k.card(&page, Some("Optimize Menu Presets"));
+    for preset in snapshotty_media::OPTIMIZE_PRESETS {
+        k.switch_row(
+            &presets,
+            preset.label,
+            Some("Shown in a card's Optimize menu; automations can use it by its name"),
+            move |p| {
+                snapshotty_media::enabled_optimize_presets(&p.quick_access.optimize_presets)
+                    .iter()
+                    .any(|e| e.key == preset.key)
+            },
+            move |p, on| {
+                let mut keys: Vec<String> =
+                    snapshotty_media::enabled_optimize_presets(&p.quick_access.optimize_presets)
+                        .iter()
+                        .map(|e| e.key.to_string())
+                        .collect();
+                keys.retain(|k| k != preset.key);
+                if on {
+                    keys.push(preset.key.to_string());
+                }
+                // Keep the table's order.
+                keys.sort_by_key(|k| {
+                    snapshotty_media::OPTIMIZE_PRESETS
+                        .iter()
+                        .position(|p| p.key == k)
+                });
+                p.quick_access.optimize_presets = keys;
+            },
+        );
+    }
+
     page
 }
 
@@ -866,4 +898,18 @@ pub fn history(env: &TabEnv) -> gtk4::Box {
     );
 
     page
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn default_quick_access_presets_are_the_shared_preset_table() {
+        // The config crate cannot see the media crate, so its default list is spelled out there.
+        assert_eq!(
+            snapshotty_config::Preferences::default()
+                .quick_access
+                .optimize_presets,
+            snapshotty_media::all_optimize_preset_keys()
+        );
+    }
 }

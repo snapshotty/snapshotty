@@ -1715,8 +1715,10 @@ pub trait AutomationRunEnvironment: Send + Sync {
         Ok(None)
     }
 
-    fn optimize_settings(&self, _preset_id: Uuid) -> Option<OptimizeSettings> {
-        None
+    /// Settings of a named optimize preset. The preset table is shared with Quick Access, so no
+    /// environment needs to override this.
+    fn optimize_settings(&self, preset: &str) -> Option<OptimizeSettings> {
+        snapshotty_media::find_optimize_preset(preset).map(OptimizeSettings::from_preset)
     }
 
     fn recognize_text(
@@ -3299,9 +3301,11 @@ impl AutomationRunner {
                 if files.is_empty() {
                     return Err(AutomationStepError::NoFile);
                 }
-                let settings = if let Some(pid) = cfg.optimize_preset_id {
-                    env.optimize_settings(pid).ok_or_else(|| {
-                        AutomationStepError::Failed("Optimize preset was not found".into())
+                let settings = if let Some(name) = &cfg.optimize_preset {
+                    env.optimize_settings(name).ok_or_else(|| {
+                        AutomationStepError::Failed(format!(
+                            "Optimize preset \"{name}\" does not exist"
+                        ))
                     })?
                 } else {
                     cfg.optimize_settings()

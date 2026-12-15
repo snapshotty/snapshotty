@@ -1315,8 +1315,8 @@ impl AutomationTomlCodec {
                 if let Some(kb) = cfg.max_file_size_kb {
                     w.kv_int("max_file_size_kb", kb as i64);
                 }
-                if let Some(pid) = cfg.optimize_preset_id {
-                    w.kv_str("optimize_preset", &pid.hyphenated().to_string());
+                if let Some(name) = &cfg.optimize_preset {
+                    w.kv_str("optimize_preset", name);
                 }
             }
             AutomationStepAction::Ocr(cfg) => {
@@ -1964,8 +1964,21 @@ impl AutomationTomlCodec {
                     cfg.quality = q.clamp(1, 100) as u32;
                 }
                 cfg.max_file_size_kb = get_int("max_file_size_kb").map(|v| v.max(1) as u64);
-                cfg.optimize_preset_id =
-                    get_str("optimize_preset").and_then(|s| Uuid::parse_str(s).ok());
+                if let Some(raw) = get_str("optimize_preset") {
+                    let name = raw.trim().to_ascii_lowercase();
+                    if snapshotty_media::find_optimize_preset(&name).is_some() {
+                        cfg.optimize_preset = Some(name);
+                    } else {
+                        let known = snapshotty_media::OPTIMIZE_PRESETS
+                            .iter()
+                            .map(|p| p.key)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        warnings.push(format!(
+                            "{path}.optimize_preset \"{raw}\" is not a preset name (use one of: {known}); using the step's own format and quality"
+                        ));
+                    }
+                }
                 AutomationStepAction::Convert(cfg)
             }
             AutomationStepKind::Ocr => AutomationStepAction::Ocr(AutomationOcrConfig {

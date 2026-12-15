@@ -429,6 +429,7 @@ pub enum AutomationMissingField {
     Folder,
     Template,
     CanvasPreset,
+    OptimizePreset,
     Uploader,
     WebhookUrl,
     Script,
@@ -799,6 +800,12 @@ impl AutomationChainValidator {
                     None
                 }
             }
+            AutomationStepAction::Convert(cfg) => match &cfg.optimize_preset {
+                Some(name) if snapshotty_media::find_optimize_preset(name).is_none() => {
+                    Some(AutomationMissingField::OptimizePreset)
+                }
+                _ => None,
+            },
             AutomationStepAction::Upload(cfg) => {
                 if let AutomationUploadDestination::CustomUploader(id) = cfg.destination
                     && !(checks.uploader_exists)(id)

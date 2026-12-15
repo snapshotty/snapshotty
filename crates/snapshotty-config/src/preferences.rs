@@ -1866,7 +1866,10 @@ impl Default for QuickAccessPreferences {
             slot_assignments: QuickAccessActionSlot::default_assignments(),
             open_editor_shortcut: Some(ShortcutConfig::new("Return", ModifierMask::CONTROL)),
             open_editor_shortcut_enabled: false,
-            optimize_presets: vec!["balanced".to_string(), "compact".to_string()],
+            optimize_presets: ["web", "small-jpeg", "under-500kb", "under-1mb", "lossless"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }

@@ -1029,8 +1029,10 @@ pub struct AutomationConvertConfig {
     pub quality: u32,
     #[serde(rename = "maxFileSizeKB", skip_serializing_if = "Option::is_none")]
     pub max_file_size_kb: Option<u64>,
-    #[serde(rename = "optimizePresetID", skip_serializing_if = "Option::is_none")]
-    pub optimize_preset_id: Option<Uuid>,
+    /// Name of an optimize preset (`web`, `small-jpeg`, …) that replaces the format, quality and
+    /// size limit above when set. See `snapshotty_media::OPTIMIZE_PRESETS`.
+    #[serde(rename = "optimizePreset", skip_serializing_if = "Option::is_none")]
+    pub optimize_preset: Option<String>,
 }
 
 impl Default for AutomationConvertConfig {
@@ -1039,7 +1041,27 @@ impl Default for AutomationConvertConfig {
             format: OptimizeImageFormat::Webp,
             quality: 85,
             max_file_size_kb: None,
-            optimize_preset_id: None,
+            optimize_preset: None,
+        }
+    }
+}
+
+impl OptimizeSettings {
+    /// The settings a named optimize preset stands for.
+    pub fn from_preset(preset: &snapshotty_media::OptimizePreset) -> Self {
+        use snapshotty_media::QuickAccessOptimizeFormat as F;
+        Self {
+            scale_percent: 100,
+            format: match preset.format {
+                F::Original => OptimizeImageFormat::Original,
+                F::Png => OptimizeImageFormat::Png,
+                F::Jpeg => OptimizeImageFormat::Jpeg,
+                F::Webp => OptimizeImageFormat::Webp,
+                F::Heic => OptimizeImageFormat::Heic,
+                F::Avif => OptimizeImageFormat::Avif,
+            },
+            quality_percent: preset.quality_percent,
+            max_file_size_bytes: preset.max_file_kb.map(|kb| u64::from(kb) * 1024),
         }
     }
 }
@@ -1070,13 +1092,17 @@ impl<'de> Deserialize<'de> for AutomationConvertConfig {
         let quality = value_or_default(obj, "quality", defaults.quality);
         let max_file_size_kb =
             opt_value(obj, "maxFileSizeKB").or_else(|| opt_value(obj, "max_file_size_kb"));
-        let optimize_preset_id =
-            opt_value(obj, "optimizePresetID").or_else(|| opt_value(obj, "optimize_preset_id"));
+        // Presets are named. A recipe from before that carries an `optimizePresetID` uuid, which
+        // never pointed at anything this app has, is ignored.
+        let optimize_preset = opt_value::<String>(obj, "optimizePreset")
+            .or_else(|| opt_value(obj, "optimize_preset"))
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
         Ok(Self {
             format,
             quality,
             max_file_size_kb,
-            optimize_preset_id,
+            optimize_preset,
         })
     }
 }
@@ -4275,7 +4301,7 @@ impl AutomationPreset {
                                 format: OptimizeImageFormat::Webp,
                                 quality: 85,
                                 max_file_size_kb: None,
-                                optimize_preset_id: None,
+                                optimize_preset: None,
                             },
                         )),
                         AutomationStep::new(AutomationStepAction::SaveToFolder(

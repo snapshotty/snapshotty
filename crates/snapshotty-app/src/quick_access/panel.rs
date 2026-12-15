@@ -22,8 +22,9 @@ use snapshotty_config::{
 use snapshotty_core::{CaptureOutputNaming, Rect, SnapshottyPaths};
 use snapshotty_db::TempCaptureManager;
 use snapshotty_media::{
-    GifResizer, ImageEncoderSupport, QuickAccessImageOptimizer, QuickAccessOptimizeFormat,
-    QuickAccessOptimizeSettings, QuickAccessOptimizeSourceInfo,
+    GifResizer, ImageEncoderSupport, OptimizePreset, QuickAccessImageOptimizer,
+    QuickAccessOptimizeFormat, QuickAccessOptimizeSettings, QuickAccessOptimizeSourceInfo,
+    enabled_optimize_presets, find_optimize_preset,
 };
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -508,64 +509,20 @@ fn run_optimize(
     })
 }
 
-fn optimize_presets() -> Vec<(&'static str, OptimizeRequest)> {
-    vec![
-        (
-            "preset:web",
-            OptimizeRequest {
-                scale_percent: 100.0,
-                format: Some(ImageFormatOption::Webp),
-                quality: 0.80,
-                max_kb: None,
-            },
-        ),
-        (
-            "preset:small-jpeg",
-            OptimizeRequest {
-                scale_percent: 100.0,
-                format: Some(ImageFormatOption::Jpeg),
-                quality: 0.70,
-                max_kb: None,
-            },
-        ),
-        (
-            "preset:under-500",
-            OptimizeRequest {
-                scale_percent: 100.0,
-                format: Some(ImageFormatOption::Webp),
-                quality: 0.92,
-                max_kb: Some(500),
-            },
-        ),
-        (
-            "preset:under-1mb",
-            OptimizeRequest {
-                scale_percent: 100.0,
-                format: Some(ImageFormatOption::Webp),
-                quality: 0.95,
-                max_kb: Some(1000),
-            },
-        ),
-        (
-            "preset:lossless",
-            OptimizeRequest {
-                scale_percent: 100.0,
-                format: Some(ImageFormatOption::Png),
-                quality: 1.0,
-                max_kb: None,
-            },
-        ),
-    ]
-}
-
-fn preset_label(key: &str) -> &'static str {
-    match key {
-        "preset:web" => "Web (WebP, 80%)",
-        "preset:small-jpeg" => "Small (JPEG, 70%)",
-        "preset:under-500" => "Under 500 KB",
-        "preset:under-1mb" => "Under 1 MB",
-        "preset:lossless" => "Lossless PNG",
-        _ => "Preset",
+/// The request a named optimize preset stands for (the same table automations use).
+fn request_for_preset(preset: &OptimizePreset) -> OptimizeRequest {
+    OptimizeRequest {
+        scale_percent: 100.0,
+        format: match preset.format {
+            QuickAccessOptimizeFormat::Original => None,
+            QuickAccessOptimizeFormat::Png => Some(ImageFormatOption::Png),
+            QuickAccessOptimizeFormat::Jpeg => Some(ImageFormatOption::Jpeg),
+            QuickAccessOptimizeFormat::Webp => Some(ImageFormatOption::Webp),
+            QuickAccessOptimizeFormat::Heic => Some(ImageFormatOption::Heic),
+            QuickAccessOptimizeFormat::Avif => Some(ImageFormatOption::Avif),
+        },
+        quality: preset.quality_percent as f32 / 100.0,
+        max_kb: preset.max_file_kb.map(u64::from),
     }
 }
 
@@ -582,10 +539,7 @@ fn request_for_key(key: &str) -> Option<OptimizeRequest> {
             max_kb: None,
         });
     }
-    optimize_presets()
-        .into_iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, r)| r)
+    find_optimize_preset(key).map(request_for_preset)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2126,8 +2080,9 @@ impl QuickAccessController {
             optimize_menu.append_section(Some("Resolution"), &scale_section);
             if !is_gif {
                 let preset_section = gio::Menu::new();
-                for (key, _) in optimize_presets() {
-                    preset_section.append_item(&item(preset_label(key), key));
+                for preset in enabled_optimize_presets(&self.qa_prefs().optimize_presets) {
+                    preset_section
+                        .append_item(&item(preset.label, &format!("preset:{}", preset.key)));
                 }
                 optimize_menu.append_section(Some("Presets"), &preset_section);
             }

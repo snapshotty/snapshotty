@@ -17,8 +17,7 @@ use snapshotty_automations::{
     AutomationLaunchOutcome, AutomationLaunchStart, AutomationLauncher,
     AutomationNotificationContext, AutomationOcrConfig, AutomationPickerChoice, AutomationRef,
     AutomationRunEnvironment, AutomationRunRecord, AutomationRunUpdate, AutomationRunner,
-    AutomationSource, AutomationStepError, AutomationUploadDestination, OptimizeImageFormat,
-    OptimizeSettings, PostCaptureRouting,
+    AutomationSource, AutomationStepError, AutomationUploadDestination, PostCaptureRouting,
 };
 use snapshotty_cloud::CloudUploadResult;
 use snapshotty_config::{CustomOcrModel, ImageFormatOption};
@@ -270,15 +269,6 @@ impl AutomationRunEnvironment for AppAutomationBridge {
         data.source_logical_size = Some(Size::new(f64::from(img.width()), f64::from(img.height())));
         data.canvas_effects = effects;
         Ok(Some(data))
-    }
-
-    fn optimize_settings(&self, _preset_id: Uuid) -> Option<OptimizeSettings> {
-        Some(OptimizeSettings {
-            scale_percent: 100,
-            format: OptimizeImageFormat::Webp,
-            quality_percent: 82,
-            max_file_size_bytes: None,
-        })
     }
 
     fn recognize_text(

@@ -21,12 +21,12 @@ use snapshotty_automations::{
     Automation, AutomationCanvasGraph, AutomationCanvasLink, AutomationCanvasNodeId,
     AutomationCaptureEventKind, AutomationCaptureMode, AutomationChainIssue,
     AutomationChainIssueReason, AutomationChainValidator, AutomationConditionMatch,
-    AutomationConditionOtherwise, AutomationFailurePolicy, AutomationFolderRef,
-    AutomationHttpMethod, AutomationInvocation, AutomationMissingField, AutomationPayloadKind,
-    AutomationPredicate, AutomationRecordingOutput, AutomationResizeMode, AutomationSource,
-    AutomationStep, AutomationStepAction, AutomationStepContent, AutomationStepKind,
-    AutomationStore, AutomationTrigger, AutomationUploadDestination, AutomationValidationChecks,
-    OptimizeImageFormat, step_accepts, step_produces,
+    AutomationConditionOtherwise, AutomationConvertConfig, AutomationFailurePolicy,
+    AutomationFolderRef, AutomationHttpMethod, AutomationInvocation, AutomationMissingField,
+    AutomationPayloadKind, AutomationPredicate, AutomationRecordingOutput, AutomationResizeMode,
+    AutomationSource, AutomationStep, AutomationStepAction, AutomationStepContent,
+    AutomationStepKind, AutomationStore, AutomationTrigger, AutomationUploadDestination,
+    AutomationValidationChecks, OptimizeImageFormat, step_accepts, step_produces,
 };
 use snapshotty_core::Point;
 use uuid::Uuid;
@@ -425,6 +425,7 @@ fn missing_field_text(field: &AutomationMissingField) -> String {
         AutomationMissingField::Folder => "choose a destination folder".into(),
         AutomationMissingField::Template => "the template is empty".into(),
         AutomationMissingField::CanvasPreset => "pick a canvas preset".into(),
+        AutomationMissingField::OptimizePreset => "pick an optimize preset".into(),
         AutomationMissingField::Uploader => "the selected uploader no longer exists".into(),
         AutomationMissingField::WebhookUrl => "enter a valid https:// webhook URL".into(),
         AutomationMissingField::Script => "the script is empty".into(),
@@ -2398,10 +2399,71 @@ impl AutomationCanvasWindow {
                     });
                     self.inspector_box.append(&h);
                     self.inspector_box.append(&info);
+                    if let Some(AutomationStepAction::Convert(cfg)) = step.action() {
+                        self.inspector_box
+                            .append(&self.optimize_preset_picker(&step, cfg));
+                    }
                     self.inspector_box.append(&del);
                 }
             }
         }
+    }
+
+    /// "Use preset" for a Convert step: a named optimize preset, or the step's own settings.
+    fn optimize_preset_picker(
+        self: &Rc<Self>,
+        step: &AutomationStep,
+        cfg: &AutomationConvertConfig,
+    ) -> gtk4::Box {
+        let row = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let caption = gtk4::Label::new(Some("Optimize preset"));
+        caption.set_xalign(0.0);
+        caption.add_css_class("snapshotty-muted");
+        let mut labels: Vec<&str> = vec!["Custom (this step's own settings)"];
+        labels.extend(snapshotty_media::OPTIMIZE_PRESETS.iter().map(|p| p.label));
+        let dropdown = gtk4::DropDown::from_strings(&labels);
+        let selected = cfg
+            .optimize_preset
+            .as_deref()
+            .and_then(|name| {
+                snapshotty_media::OPTIMIZE_PRESETS
+                    .iter()
+                    .position(|p| p.key == name)
+            })
+            .map_or(0, |i| i + 1);
+        dropdown.set_selected(selected as u32);
+
+        let this = self.clone();
+        let step_id = step.id;
+        dropdown.connect_selected_notify(move |d| {
+            let choice = d.selected() as usize;
+            let name = choice
+                .checked_sub(1)
+                .and_then(|i| snapshotty_media::OPTIMIZE_PRESETS.get(i))
+                .map(|p| p.key.to_string());
+            {
+                let mut st = this.state.borrow_mut();
+                let Some(mut updated) = st.graph.step(step_id).cloned() else {
+                    return;
+                };
+                let AutomationStepContent::Action(AutomationStepAction::Convert(cfg)) =
+                    &mut updated.content
+                else {
+                    return;
+                };
+                if cfg.optimize_preset == name {
+                    return;
+                }
+                cfg.optimize_preset = name;
+                st.push_undo();
+                st.graph.update(updated);
+                st.dirty = true;
+            }
+            this.changed();
+        });
+        row.append(&caption);
+        row.append(&dropdown);
+        row
     }
 
     fn run_test(self: &Rc<Self>) {
