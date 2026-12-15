@@ -18,6 +18,7 @@ help:
 	@echo "  make verify           Run live desktop & CLI/IPC/MCP parity verification"
 	@echo "  make brand-check      Run brand cleanliness check"
 	@echo "  make validate-desktop Validate .desktop and AppStream metainfo files"
+	@echo "  make test-extension   Run the GNOME extension's gjs tests (needs gjs + dbus-run-session)"
 	@echo "  make clean            Clean Cargo build artifacts"
 
 check: fmt-check brand-check validate-desktop lint test doc
@@ -63,6 +64,10 @@ verify:
 
 brand-check:
 	bash scripts/check-brand-cleanliness.sh
+
+test-extension:
+	dbus-run-session -- gjs -m gnome-extension/tests/auth_test.js
+	dbus-run-session -- gjs -m gnome-extension/tests/bridge_pattern_test.js
 
 validate-desktop:
 	desktop-file-validate packaging/snapshotty.desktop packaging/snapshotty-autostart.desktop

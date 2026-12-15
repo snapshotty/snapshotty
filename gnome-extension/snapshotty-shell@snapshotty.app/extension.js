@@ -8,6 +8,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import {isSafeCapturePath, senderIsAllowed} from './auth.js';
 
 // `Id` the Snapshotty StatusNotifierItem advertises; used to place the recording controls beside it.
 const TRAY_ITEM_ID = 'snapshotty';
@@ -56,6 +57,9 @@ const DBUS_IFACE_XML = `
     <method name="PromoteWindowAbove">
       <arg type="s" direction="in" name="title_prefix"/>
     </method>
+    <method name="SetPointerEvents">
+      <arg type="b" direction="in" name="enabled"/>
+    </method>
     <method name="ShowRecordingControls">
       <arg type="b" direction="in" name="paused"/>
     </method>
@@ -79,21 +83,10 @@ export default class SnapshottyShellExtension extends Extension {
         this._windowCreatedId = global.display.connect('window-created', (_d, win) => {
             this._maybePromoteWindow(win);
         });
-        this._capturedEventId = global.stage.connect('captured-event', (_actor, event) => {
-            const type = event.type();
-            if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) {
-                const [x, y] = event.get_coords();
-                const button = event.get_button();
-                const pressed = type === Clutter.EventType.BUTTON_PRESS;
-                if (this._dbusImpl) {
-                    this._dbusImpl.emit_signal(
-                        'PointerButtonEvent',
-                        new GLib.Variant('(iiub)', [Math.round(x), Math.round(y), button, pressed])
-                    );
-                }
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
+        // Only the Snapshotty app may use the bridge; the answer is cached per bus connection.
+        this._senderCache = new Map();
+        // Pointer button events are off until the app asks for them.
+        this._pointerEvents = false;
 
         this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(DBUS_IFACE_XML, this);
         this._dbusImpl.export(Gio.DBus.session, '/app/snapshotty/ShellBridge');
@@ -107,15 +100,13 @@ export default class SnapshottyShellExtension extends Extension {
     }
 
     disable() {
-        this.HideRecordingMask();
-        this.HideRecordingControls();
+        this._hideRecordingMask();
+        this._hideRecordingControls();
+        this._setPointerEvents(false);
+        this._senderCache = null;
         if (this._windowCreatedId) {
             global.display.disconnect(this._windowCreatedId);
             this._windowCreatedId = null;
-        }
-        if (this._capturedEventId) {
-            global.stage.disconnect(this._capturedEventId);
-            this._capturedEventId = null;
         }
         if (this._busNameId) {
             Gio.bus_unown_name(this._busNameId);
@@ -127,8 +118,64 @@ export default class SnapshottyShellExtension extends Extension {
         }
     }
 
+    // Version probe; the only method open to every caller.
     Ping() {
-        return '1.0.0';
+        return '1.1.0';
+    }
+
+    // Answers an unauthorised caller with an error and returns false.
+    _authorize(invocation) {
+        const sender = invocation.get_sender();
+        let allowed = this._senderCache?.get(sender);
+        if (allowed === undefined) {
+            allowed = senderIsAllowed(Gio.DBus.session, sender);
+            if (this._senderCache) {
+                if (this._senderCache.size > 64)
+                    this._senderCache.clear();
+                this._senderCache.set(sender, allowed);
+            }
+        }
+        if (!allowed) {
+            invocation.return_dbus_error(
+                'org.freedesktop.DBus.Error.AccessDenied',
+                'Only the Snapshotty app may use this interface.'
+            );
+        }
+        return allowed;
+    }
+
+    SetPointerEventsAsync([enabled], invocation) {
+        if (!this._authorize(invocation))
+            return;
+        this._setPointerEvents(enabled);
+        invocation.return_value(null);
+    }
+
+    // Emits PointerButtonEvent for desktop clicks, but only while the app asked for it.
+    _setPointerEvents(enabled) {
+        if (enabled === (this._capturedEventId !== undefined && this._capturedEventId !== null))
+            return;
+        if (enabled) {
+            this._capturedEventId = global.stage.connect('captured-event', (_actor, event) => {
+                const type = event.type();
+                if (type === Clutter.EventType.BUTTON_PRESS || type === Clutter.EventType.BUTTON_RELEASE) {
+                    const [x, y] = event.get_coords();
+                    this._dbusImpl?.emit_signal(
+                        'PointerButtonEvent',
+                        new GLib.Variant('(iiub)', [
+                            Math.round(x),
+                            Math.round(y),
+                            event.get_button(),
+                            type === Clutter.EventType.BUTTON_PRESS,
+                        ])
+                    );
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
+        } else {
+            global.stage.disconnect(this._capturedEventId);
+            this._capturedEventId = null;
+        }
     }
 
     _serializeWindow(win) {
@@ -157,7 +204,13 @@ export default class SnapshottyShellExtension extends Extension {
         };
     }
 
-    ListWindows(includeOffscreen) {
+    ListWindowsAsync([includeOffscreen], invocation) {
+        if (!this._authorize(invocation))
+            return;
+        invocation.return_value(new GLib.Variant('(s)', [this._listWindows(includeOffscreen)]));
+    }
+
+    _listWindows(includeOffscreen) {
         const actors = global.get_window_actors();
         const out = [];
         for (let i = actors.length - 1; i >= 0; i--) {
@@ -172,23 +225,40 @@ export default class SnapshottyShellExtension extends Extension {
         return JSON.stringify(out);
     }
 
-    GetActiveWindow() {
+    GetActiveWindowAsync(_params, invocation) {
+        if (!this._authorize(invocation))
+            return;
+        invocation.return_value(new GLib.Variant('(s)', [this._getActiveWindow()]));
+    }
+
+    _getActiveWindow() {
         const win = global.display.get_focus_window();
         if (!win)
             return 'null';
         return JSON.stringify(this._serializeWindow(win));
     }
 
-    GetPointer() {
+    GetPointerAsync(_params, invocation) {
+        if (!this._authorize(invocation))
+            return;
+        invocation.return_value(new GLib.Variant('(iiu)', this._getPointer()));
+    }
+
+    _getPointer() {
         const [x, y, mods] = global.get_pointer();
         return [Math.round(x), Math.round(y), mods >>> 0];
     }
 
     async CaptureAreaToFileAsync([x, y, width, height, includeCursor, outputPath], invocation) {
+        if (!this._authorize(invocation))
+            return;
         try {
+            if (!isSafeCapturePath(outputPath))
+                throw new Error('unsafe output path');
             const screenshot = new Shell.Screenshot();
             const file = Gio.File.new_for_path(outputPath);
-            const stream = file.replace(null, false, Gio.FileCreateFlags.NONE, null);
+            // create() fails when the file exists, so a capture can never overwrite anything.
+            const stream = file.create(Gio.FileCreateFlags.NONE, null);
             await screenshot.screenshot_area(x, y, width, height, stream);
             stream.close(null);
             invocation.return_value(new GLib.Variant('(b)', [true]));
@@ -198,7 +268,11 @@ export default class SnapshottyShellExtension extends Extension {
     }
 
     async CaptureWindowToFileAsync([windowId, includeShadow, outputPath], invocation) {
+        if (!this._authorize(invocation))
+            return;
         try {
+            if (!isSafeCapturePath(outputPath))
+                throw new Error('unsafe output path');
             const actors = global.get_window_actors();
             let targetWin = null;
             for (const actor of actors) {
@@ -220,7 +294,7 @@ export default class SnapshottyShellExtension extends Extension {
             const sh = Math.max(1, rect.height + pad * 2);
             const screenshot = new Shell.Screenshot();
             const file = Gio.File.new_for_path(outputPath);
-            const stream = file.replace(null, false, Gio.FileCreateFlags.NONE, null);
+            const stream = file.create(Gio.FileCreateFlags.NONE, null);
             await screenshot.screenshot_area(sx, sy, sw, sh, stream);
             stream.close(null);
             invocation.return_value(new GLib.Variant('(b)', [true]));
@@ -229,8 +303,15 @@ export default class SnapshottyShellExtension extends Extension {
         }
     }
 
-    ShowRecordingMask(x, y, width, height, dimOutside) {
-        this.HideRecordingMask();
+    ShowRecordingMaskAsync([x, y, width, height, dimOutside], invocation) {
+        if (!this._authorize(invocation))
+            return;
+        this._showRecordingMask(x, y, width, height, dimOutside);
+        invocation.return_value(null);
+    }
+
+    _showRecordingMask(x, y, width, height, dimOutside) {
+        this._hideRecordingMask();
         const [sw, sh] = global.display.get_size();
         const border = 2;
         const bx = x - border;
@@ -284,7 +365,14 @@ export default class SnapshottyShellExtension extends Extension {
         }
     }
 
-    HideRecordingMask() {
+    HideRecordingMaskAsync(_params, invocation) {
+        if (!this._authorize(invocation))
+            return;
+        this._hideRecordingMask();
+        invocation.return_value(null);
+    }
+
+    _hideRecordingMask() {
         for (const actor of this._dimActors || []) {
             Main.layoutManager.removeChrome(actor);
             actor.destroy();
@@ -297,6 +385,8 @@ export default class SnapshottyShellExtension extends Extension {
     // Async form only to learn the caller: the controls are removed if that client vanishes, so a crashed
     // app never leaves stale buttons in the panel.
     ShowRecordingControlsAsync([paused], invocation) {
+        if (!this._authorize(invocation))
+            return;
         this._watchControlsOwner(invocation.get_sender());
         this._showRecordingControls(paused);
         invocation.return_value(null);
@@ -312,7 +402,7 @@ export default class SnapshottyShellExtension extends Extension {
             sender,
             Gio.BusNameWatcherFlags.NONE,
             null,
-            () => this.HideRecordingControls()
+            () => this._hideRecordingControls()
         );
     }
 
@@ -337,7 +427,14 @@ export default class SnapshottyShellExtension extends Extension {
         this._setControlsPaused(paused);
     }
 
-    HideRecordingControls() {
+    HideRecordingControlsAsync(_params, invocation) {
+        if (!this._authorize(invocation))
+            return;
+        this._hideRecordingControls();
+        invocation.return_value(null);
+    }
+
+    _hideRecordingControls() {
         this._unwatchControlsOwner();
         if (!this._recControls)
             return;
@@ -427,7 +524,14 @@ export default class SnapshottyShellExtension extends Extension {
         Main.panel.addToStatusArea('snapshotty-rec-pause', pause, 0, 'right');
     }
 
-    PromoteWindowAbove(titlePrefix) {
+    PromoteWindowAboveAsync([titlePrefix], invocation) {
+        if (!this._authorize(invocation))
+            return;
+        this._promoteWindowAbove(titlePrefix);
+        invocation.return_value(null);
+    }
+
+    _promoteWindowAbove(titlePrefix) {
         for (const actor of global.get_window_actors()) {
             const win = actor.get_meta_window();
             if (win && win.get_title()?.startsWith(titlePrefix)) {
