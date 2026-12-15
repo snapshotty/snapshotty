@@ -77,8 +77,9 @@ pub fn route_deeplink(ctx: &AppContext, raw_url: &str) -> Result<(), CliError> {
         "record/toggle" => ctx.dispatch(AppAction::ToggleRecordingShortcut),
         "record/pause" => ctx.dispatch(AppAction::PauseResumeRecording),
         "record/pen" => ctx.dispatch(AppAction::ToggleRecordingPen),
-        "record/restart" => ctx.dispatch(AppAction::RestartRecording),
-        "record/cancel" => ctx.dispatch(AppAction::CancelDeleteRecording),
+        // Links can come from any web page: deleting footage needs an explicit confirmation.
+        "record/restart" => ctx.dispatch(AppAction::ConfirmDiscardRecording { restart: true }),
+        "record/cancel" => ctx.dispatch(AppAction::ConfirmDiscardRecording { restart: false }),
 
         "pick-color" | "color-picker" => ctx.dispatch(AppAction::PickColor),
         "ruler" | "measure" => ctx.dispatch(AppAction::MeasureScreen),
@@ -165,6 +166,12 @@ pub fn route_deeplink(ctx: &AppContext, raw_url: &str) -> Result<(), CliError> {
             });
         }
         "automation/import" => {
+            if !ctx.prefs().general.url_scheme_enabled {
+                return Err(CliError::new(
+                    CliErrorCode::Disabled,
+                    "Automation URL triggers are disabled in Preferences -> Automations",
+                ));
+            }
             let payload = query
                 .get("recipe")
                 .or_else(|| query.get("url"))

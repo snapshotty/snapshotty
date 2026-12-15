@@ -67,6 +67,11 @@ pub enum AppAction {
     ToggleRecordingPen,
     RestartRecording,
     CancelDeleteRecording,
+    /// Asks for confirmation, then discards (`restart == false`) or restarts the active recording.
+    /// Used by links, which must never delete footage silently.
+    ConfirmDiscardRecording {
+        restart: bool,
+    },
     StopRecording,
     OpenAnnotate {
         path: Option<PathBuf>,
@@ -101,6 +106,8 @@ pub enum AppAction {
     ShowFileAutomationPicker {
         files: Vec<PathBuf>,
     },
+    /// Import request from a link. `url` is the raw `url=` / `recipe=` value: an HTTPS URL,
+    /// recipe JSON or base64 recipe JSON. Always confirmed by the user before anything happens.
     ImportAutomationUrl {
         url: String,
     },

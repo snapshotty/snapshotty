@@ -11,7 +11,8 @@ use snapshotty_app::backend::{DisplayBackend, GlobalHotkeyManager, ScreenRecordi
 use snapshotty_app::design_system::install_liquid_glass_css;
 use snapshotty_app::history::{CloudUploadHistoryWindow, HistoryFloatingPanel};
 use snapshotty_app::ipc::{
-    CliIpcServer, execute_automation_sync, route_deeplink, start_automation_event_monitors,
+    CliIpcServer, execute_automation_sync, recipe_import, route_deeplink,
+    start_automation_event_monitors,
 };
 use snapshotty_app::onboarding_ui::{
     present_crash_report_if_needed, present_onboarding, present_whats_new,
@@ -19,11 +20,12 @@ use snapshotty_app::onboarding_ui::{
 use snapshotty_app::overlays::OverlayCoordinator;
 use snapshotty_app::overlays::common::run_blocking;
 use snapshotty_app::preferences_ui::PreferencesWindowManager;
+use snapshotty_app::preferences_ui::ui_kit::confirm;
 use snapshotty_app::quick_access::{QuickAccessController, QuickAccessPinManager};
 use snapshotty_app::state::{AppAction, AppContext, RecordingStartMode};
 use snapshotty_app::tray::SystemTrayHandle;
 use snapshotty_app::video_editor_ui::VideoEditorWindowManager;
-use snapshotty_automations::{Automation, AutomationInvocation, AutomationRecipeCodec};
+use snapshotty_automations::AutomationInvocation;
 use snapshotty_core::SnapshottyPaths;
 use snapshotty_proto::{
     HelloRequest, PROTOCOL_VERSION, WireRequest, WireResponse, read_frame, write_frame,
@@ -350,36 +352,29 @@ fn main() {
                             overlays_c.prompt_automation_picker(files);
                         }
                         AppAction::ImportAutomationUrl { url } => {
-                            let ctx_bg = ctx_c.clone();
-                            let ov = overlays_c.clone();
-                            run_blocking(
-                                move || -> anyhow::Result<usize> {
-                                    let bytes = AutomationRecipeCodec::download_https(&url)
-                                        .map_err(|e| anyhow::anyhow!("{e}"))?;
-                                    let autos: Vec<Automation> =
-                                        AutomationRecipeCodec::decode(&bytes)
-                                            .map_err(|e| anyhow::anyhow!("{e}"))?;
-                                    let n = autos.len();
-                                    if let Ok(mut store) = ctx_bg.automations.write() {
-                                        for a in autos {
-                                            store.add(a);
-                                        }
-                                    }
-                                    Ok(n)
-                                },
-                                move |res| match res {
-                                    Ok(n) => ov.show_toast(
-                                        "Imported automation recipe",
-                                        Some(&format!("Added {n} workflow(s)")),
-                                        false,
-                                    ),
-                                    Err(e) => ov.show_toast(
-                                        "Recipe import failed",
-                                        Some(&e.to_string()),
-                                        true,
-                                    ),
-                                },
-                            );
+                            recipe_import::request_import(&ctx_c, &overlays_c, &url);
+                        }
+                        AppAction::ConfirmDiscardRecording { restart } => {
+                            if ctx_c.is_recording.load(std::sync::atomic::Ordering::SeqCst) {
+                                let ctx_d = ctx_c.clone();
+                                confirm(
+                                    None,
+                                    if restart {
+                                        "Restart recording?"
+                                    } else {
+                                        "Discard recording?"
+                                    },
+                                    "The footage recorded so far will be deleted.",
+                                    if restart { "Restart" } else { "Discard" },
+                                    move || {
+                                        ctx_d.dispatch(if restart {
+                                            AppAction::RestartRecording
+                                        } else {
+                                            AppAction::CancelDeleteRecording
+                                        });
+                                    },
+                                );
+                            }
                         }
                         AppAction::PostCaptureCompleted {
                             path,

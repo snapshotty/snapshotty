@@ -5,6 +5,7 @@ pub mod auth_dialog;
 pub mod automation_env;
 pub mod deeplink;
 pub mod peer;
+pub mod recipe_import;
 
 pub use automation_env::{
     execute_automation_sync, list_cli_automations, start_automation_event_monitors,
