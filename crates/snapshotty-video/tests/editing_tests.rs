@@ -262,3 +262,123 @@ fn trimming_a_variable_frame_rate_recording_keeps_the_full_range() {
     let got = MediaProbeInfo::probe(&out).unwrap().duration_seconds;
     assert!((got - 2.0).abs() < 0.1, "expected ~2.0 s, got {got}");
 }
+
+/// Source with two separate audio tracks like a recording of system audio (440 Hz) plus a
+/// microphone (880 Hz).
+fn generate_two_track_mp4(path: &Path) {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=320x240:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=3",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ])
+        .arg(path)
+        .output()
+        .expect("ffmpeg must be installed");
+    assert!(
+        out.status.success(),
+        "two-track mp4 generation failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Level in dB of the 880 Hz band of the first audio stream. A file that only kept the 440 Hz
+/// track measures about -43 dB (filter leakage); with the 880 Hz track mixed in it is about -27 dB.
+fn microphone_band_db(path: &Path) -> f64 {
+    let out = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(path)
+        .args([
+            "-af",
+            "bandpass=f=880:width_type=h:w=100,astats=metadata=0:reset=0",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .expect("ffmpeg must be installed");
+    String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .rfind(|l| l.contains("RMS level dB"))
+        .and_then(|l| l.rsplit(':').next())
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(f64::NEG_INFINITY)
+}
+
+fn audio_stream_count(path: &Path) -> usize {
+    MediaProbeInfo::probe(path).unwrap().audio_track_count()
+}
+
+#[test]
+fn exports_keep_the_microphone_track_in_every_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("two_tracks.mp4");
+    generate_two_track_mp4(&src);
+    assert_eq!(audio_stream_count(&src), 2);
+    assert!(
+        microphone_band_db(&src) < -40.0,
+        "the 880 Hz mic is only on the second track, so the first one only leaks"
+    );
+
+    // Untouched (stream-copy fast path), trimmed (re-encode) and multi-clip (composited) exports.
+    let mut untouched = VideoEditorState::open(&src, None).unwrap();
+    let out_untouched = dir.path().join("untouched.mp4");
+    VideoEditorExporter::export(&untouched, &out_untouched, None).unwrap();
+
+    let id = untouched.clips[0].id;
+    let mut trimmed = untouched.clone();
+    assert!(trimmed.trim_clip(id, Some(0.5), Some(2.5)));
+    let out_trimmed = dir.path().join("trimmed.mp4");
+    VideoEditorExporter::export(&trimmed, &out_trimmed, None).unwrap();
+
+    let mut split = untouched.clone();
+    split.seek(1.5);
+    split.split_at_playhead().unwrap();
+    let out_split = dir.path().join("split.mp4");
+    VideoEditorExporter::export(&split, &out_split, None).unwrap();
+    untouched.seek(0.0);
+
+    for (name, out) in [
+        ("untouched", &out_untouched),
+        ("trimmed", &out_trimmed),
+        ("split", &out_split),
+    ] {
+        assert_eq!(
+            audio_stream_count(out),
+            1,
+            "{name}: one mixed track expected"
+        );
+        let level = microphone_band_db(out);
+        assert!(
+            level > -33.0,
+            "{name}: microphone track missing from the export ({level} dB in the 880 Hz band)"
+        );
+    }
+}

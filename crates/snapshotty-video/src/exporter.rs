@@ -430,11 +430,13 @@ impl VideoEditorExporter {
         }
 
         if can_stream_copy {
-            cmd.args(["-c:v", "copy"]);
+            // ffmpeg keeps only one audio stream unless told otherwise; keep them all so the
+            // multi-track normalization after the export can mix the microphone in.
+            cmd.args(["-map", "0:v:0", "-c:v", "copy"]);
             if state.export_settings.audio_mode == AudioMode::Mute {
                 cmd.arg("-an");
             } else {
-                cmd.args(["-c:a", "copy"]);
+                cmd.args(["-map", "0:a?", "-c:a", "copy"]);
             }
         } else {
             let target_size = state.export_settings.export_size(state.natural_size);
@@ -478,19 +480,23 @@ impl VideoEditorExporter {
                 AudioMode::Mute => {
                     cmd.arg("-an");
                 }
-                AudioMode::KeepOriginal => {
-                    if !state.audio_track_roles.is_empty() {
-                        cmd.args(["-c:a", "aac", "-b:a", "192k"]);
-                    }
-                }
-                AudioMode::CustomVolume => {
-                    if state.audio_track_roles.len() <= 1 {
-                        let vol = state
-                            .export_settings
-                            .effective_volume_for_role(&VideoEditorAudioTrackRole::Mixed);
-                        cmd.arg("-af")
-                            .arg(format!("volume={vol:.4}"))
-                            .args(["-c:a", "aac", "-b:a", "192k", "-ac", "2"]);
+                AudioMode::KeepOriginal | AudioMode::CustomVolume => {
+                    // Recordings with system audio and a microphone carry one track each; all of
+                    // them are mixed (per-role volume in Custom mode, unity otherwise). Without
+                    // explicit mapping ffmpeg would silently keep only the first track.
+                    if state.audio_track_roles.is_empty() {
+                        // No audio in the source.
+                    } else if state.audio_track_roles.len() == 1 {
+                        if state.export_settings.audio_mode == AudioMode::CustomVolume {
+                            let vol = state
+                                .export_settings
+                                .effective_volume_for_role(&VideoEditorAudioTrackRole::Mixed);
+                            cmd.arg("-af")
+                                .arg(format!("volume={vol:.4}"))
+                                .args(["-c:a", "aac", "-b:a", "192k", "-ac", "2"]);
+                        } else {
+                            cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+                        }
                     } else {
                         let n = state.audio_track_roles.len();
                         let mut parts = Vec::with_capacity(n);

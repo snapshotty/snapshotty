@@ -682,6 +682,22 @@ impl ScreenRecordingManager {
             &self.ctx.paths,
         );
 
+        // System audio and microphone are recorded as separate tracks, but most players only play the
+        // first. Mix them into one stereo track so the microphone is heard everywhere.
+        let is_gif_output = dest_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+        let mut mixed_down = false;
+        if !is_gif_output {
+            match snapshotty_video::RecordingAudioCompatibilityExporter::normalize_if_needed(
+                &dest_path,
+            ) {
+                Ok(done) => mixed_down = done,
+                Err(err) => tracing::warn!("could not mix recording audio tracks: {err:#}"),
+            }
+        }
+
         let probed = snapshotty_video::MediaProbeInfo::probe(&dest_path).ok();
         let width = probed
             .as_ref()
@@ -721,10 +737,12 @@ impl ScreenRecordingManager {
                     ..Default::default()
                 });
             }
-            let roles = RecordingAudioSourceTrackRole::roles(
-                active.req.system_audio,
-                active.req.microphone,
-            );
+            // After mixing there is a single track, so no per-source roles remain.
+            let roles = if mixed_down {
+                Vec::new()
+            } else {
+                RecordingAudioSourceTrackRole::roles(active.req.system_audio, active.req.microphone)
+            };
             for (idx, role) in roles.iter().enumerate() {
                 meta.audio_source_tracks.push(RecordingAudioSourceTrack {
                     track_id: idx as i32,
