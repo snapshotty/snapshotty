@@ -27,7 +27,7 @@ pub const DEFAULT_MCP_TIMEOUT_SECS: f64 = 90.0;
           0  success\n  \
           1  internal error, or an automation step failed\n  \
           2  invalid arguments\n  \
-          3  Screen Recording permission or Snapshotty onboarding missing\n  \
+          3  no capture backend (desktop portal or GNOME extension) or Snapshotty onboarding missing\n  \
           4  display, window, area, file, recording or automation not found\n  \
           5  Snapshotty unavailable, busy, disabled, or version mismatch\n  \
           6  the automation's capture was cancelled\n  \

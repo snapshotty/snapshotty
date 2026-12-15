@@ -939,6 +939,19 @@ impl AutomationPickerHud {
 // OCR + QR + Translation & Object Cutout Pipelines
 // =============================================================================================
 
+/// Splits an OCR result into the recognized text and an error to show. An image without text is not
+/// an error; every other failure (engine missing, endpoint unauthorized, timeout) is.
+fn ocr_text_or_error(
+    result: snapshotty_media::MediaResult<snapshotty_media::OcrResult>,
+) -> (Option<String>, Option<String>) {
+    match result {
+        Ok(r) if r.text.trim().is_empty() => (None, None),
+        Ok(r) => (Some(r.text), None),
+        Err(snapshotty_media::MediaError::NoTextFound) => (None, None),
+        Err(e) => (None, Some(e.to_string())),
+    }
+}
+
 pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) {
     let ctx = coord.ctx.clone();
     let coord_c = coord.clone();
@@ -957,21 +970,18 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
                 },
                 Some(ctx.paths.models_dir()),
             );
-            let res = OcrService::recognize_with_content_type(
+            let (res, ocr_error) = ocr_text_or_error(OcrService::recognize_with_content_type(
                 &dyn_img,
                 None,
                 OcrContentType::InterfaceText,
                 &provider,
                 false,
-            )
-            .ok()
-            .map(|r| r.text)
-            .filter(|t| !t.trim().is_empty());
+            ));
             let qrs = QrCodeService::detect(&dyn_img);
             let composed =
                 OcrQrPayloadComposer::compose(res.as_deref(), &qrs, "QR Codes").unwrap_or_default();
             if !translate || composed.is_empty() {
-                return (composed, None, None);
+                return (composed, None, None, ocr_error);
             }
             let target = prefs
                 .ocr_translate
@@ -1003,15 +1013,21 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
                 Ok(text) => (Some(text), None),
                 Err(msg) => (None, Some(msg)),
             };
-            (composed, translated, failure)
+            (composed, translated, failure, ocr_error)
         },
-        move |(recognized, translated, failure)| {
+        move |(recognized, translated, failure, ocr_error)| {
             // Say why there is no translation instead of silently showing the original.
             if let Some(msg) = &failure {
                 coord_c.show_toast("Translation failed", Some(msg), true);
             }
             let display_text = translated.clone().unwrap_or_else(|| recognized.clone());
             if display_text.trim().is_empty() {
+                // A broken engine (tesseract missing, remote endpoint refusing) is not the same as
+                // an image without text.
+                if let Some(msg) = &ocr_error {
+                    coord_c.show_toast("Text recognition failed", Some(msg), true);
+                    return;
+                }
                 coord_c.show_toast(
                     "No text found",
                     Some("Try another region with clearer text or QR code."),
@@ -1064,4 +1080,48 @@ pub fn run_cutout(coord: &Rc<OverlayCoordinator>, img: RgbaImage, mut meta: Capt
             Err(err) => coord_c.show_toast("Cutout failed", Some(&err.to_string()), true),
         },
     );
+}
+
+#[cfg(test)]
+mod ocr_outcome_tests {
+    use super::ocr_text_or_error;
+    use snapshotty_media::{MediaError, OcrEngine, OcrResult};
+
+    fn result(text: &str) -> OcrResult {
+        OcrResult {
+            engine: OcrEngine::Builtin,
+            profile_id: "t".into(),
+            text: text.into(),
+            blocks: Vec::new(),
+            words: Vec::new(),
+            lines: Vec::new(),
+            links: Vec::new(),
+            qr_payloads: Vec::new(),
+            confidence: 1.0,
+        }
+    }
+
+    #[test]
+    fn text_passes_through_and_blank_text_is_just_empty() {
+        assert_eq!(
+            ocr_text_or_error(Ok(result("hello"))),
+            (Some("hello".to_string()), None)
+        );
+        assert_eq!(ocr_text_or_error(Ok(result("  \n"))), (None, None));
+    }
+
+    #[test]
+    fn no_text_is_not_an_error_but_engine_failures_are() {
+        assert_eq!(
+            ocr_text_or_error(Err(MediaError::NoTextFound)),
+            (None, None)
+        );
+        let (text, err) = ocr_text_or_error(Err(MediaError::Unauthorized));
+        assert!(text.is_none());
+        assert!(err.unwrap().contains("unauthorized"));
+        let (_, err) = ocr_text_or_error(Err(MediaError::OcrRecognitionFailed(
+            "tesseract not found".into(),
+        )));
+        assert!(err.unwrap().contains("tesseract not found"));
+    }
 }

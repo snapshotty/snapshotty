@@ -305,7 +305,13 @@ fn dispatch_rpc_inner(
                 app_version: ctx.app_version.clone(),
                 cli_enabled: prefs.general.cli_enabled,
                 onboarding_completed: prefs.general.onboarding_completed,
-                screen_recording_permission: StatusPermission::Granted,
+                // The wire name predates the Linux port. It now means "a capture path exists":
+                // the portal or the GNOME extension answers.
+                screen_recording_permission: if display.capture_backend_ready() {
+                    StatusPermission::Granted
+                } else {
+                    StatusPermission::Unavailable
+                },
                 authorization: authorization_status(ctx, identity),
             };
             Ok(serde_json::to_value(status).unwrap_or_default())

@@ -20,7 +20,7 @@ snapshotty [GLOBAL OPTIONS] <COMMAND>
 | `0` | Success |
 | `1` | Internal error or an automation step failed |
 | `2` | Invalid arguments |
-| `3` | Screen Recording permission or Snapshotty onboarding missing |
+| `3` | No capture backend (desktop portal or GNOME extension) or Snapshotty onboarding missing |
 | `4` | Display, window, area, file, recording, or automation not found |
 | `5` | Snapshotty unavailable, busy, disabled, or protocol version mismatch |
 | `6` | The automation's capture was cancelled |

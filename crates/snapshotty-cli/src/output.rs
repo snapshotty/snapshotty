@@ -184,9 +184,9 @@ fn format_clock(seconds: u64) -> String {
 impl HumanReadable for CliStatus {
     fn human_description(&self) -> String {
         let perm = match self.screen_recording_permission {
-            StatusPermission::Granted => "granted",
+            StatusPermission::Granted => "ready",
             StatusPermission::Denied => "denied",
-            StatusPermission::Unavailable => "unavailable",
+            StatusPermission::Unavailable => "unavailable (no desktop portal or GNOME extension)",
         };
         let auth = match self.authorization {
             StatusAuthorization::Allowed => "allowed",
@@ -211,7 +211,7 @@ impl HumanReadable for CliStatus {
                     "not completed"
                 }
             ),
-            format!("Screen Recording: {perm}"),
+            format!("Capture backend: {perm}"),
             format!("This app: {auth}"),
         ]
         .join("\n")

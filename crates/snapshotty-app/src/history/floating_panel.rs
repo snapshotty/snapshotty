@@ -160,12 +160,32 @@ impl HistoryFloatingPanel {
         {
             let p = panel.clone();
             clear_btn.connect_clicked(move |_| {
-                let _ = p.ctx.history_store.clear_all();
-                let _ = p
-                    .ctx
-                    .thumbnails
-                    .clear_all_thumbnails(Some(&p.ctx.history_store));
-                p.refresh();
+                let count = p.ctx.history_store.fetch_all().map_or(0, |r| r.len());
+                if count == 0 {
+                    return;
+                }
+                let dialog = gtk4::AlertDialog::builder()
+                    .modal(true)
+                    .message("Clear all history?")
+                    .detail(format!(
+                        "{count} capture{} will be removed from the history. The files stay on disk.",
+                        if count == 1 { "" } else { "s" }
+                    ))
+                    .buttons(["Cancel", "Clear History"])
+                    .cancel_button(0)
+                    .default_button(0)
+                    .build();
+                let p = p.clone();
+                dialog.choose(Some(&p.window.clone()), gtk4::gio::Cancellable::NONE, move |res| {
+                    if matches!(res, Ok(1)) {
+                        let _ = p.ctx.history_store.clear_all();
+                        let _ = p
+                            .ctx
+                            .thumbnails
+                            .clear_all_thumbnails(Some(&p.ctx.history_store));
+                        p.refresh();
+                    }
+                });
             });
         }
 

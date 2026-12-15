@@ -152,25 +152,23 @@ pub fn status_checks(status: &CliStatus) -> Vec<DoctorCheck> {
 
     match status.screen_recording_permission {
         StatusPermission::Granted => {
-            checks.push(DoctorCheck::pass("screen recording", "granted"));
+            checks.push(DoctorCheck::pass("capture backend", "ready"));
         }
         StatusPermission::Denied => {
             checks.push(DoctorCheck::fail(
-                "screen recording",
-                "not granted",
-                Some(
-                    "Grant Screen Recording access to Snapshotty in your desktop portal settings"
-                        .to_string(),
-                ),
+                "capture backend",
+                "denied",
+                Some("Allow screen sharing for Snapshotty when your desktop asks".to_string()),
                 Some(CliErrorCode::PermissionDenied),
             ));
         }
         StatusPermission::Unavailable => {
             checks.push(DoctorCheck::fail(
-                "screen recording",
-                "granted but not usable yet",
+                "capture backend",
+                "no desktop portal or GNOME extension answered",
                 Some(
-                    "Relaunch Snapshotty or re-authorize the desktop ScreenCast portal session"
+                    "Install xdg-desktop-portal with a ScreenCast backend for your desktop, or \
+                     install the Snapshotty GNOME extension (Settings → General), then relaunch Snapshotty"
                         .to_string(),
                 ),
                 Some(CliErrorCode::PermissionDenied),
@@ -366,7 +364,7 @@ mod tests {
         assert!(
             report
                 .human_description()
-                .contains("✗ screen recording: not granted")
+                .contains("✗ capture backend: denied")
         );
     }
 
@@ -420,7 +418,7 @@ mod tests {
             report
                 .checks
                 .iter()
-                .any(|c| c.name == "screen recording" && c.ok)
+                .any(|c| c.name == "capture backend" && c.ok)
         );
     }
 }

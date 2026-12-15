@@ -885,6 +885,27 @@ impl DisplayBackend {
         active
     }
 
+    /// Whether anything can capture the screen right now: the Snapshotty GNOME Shell extension, or
+    /// the desktop's ScreenCast portal. Linux has no standing screen-recording permission; the
+    /// portal asks per session, so the only thing worth reporting is whether a capture path exists.
+    pub fn capture_backend_ready(&self) -> bool {
+        if self.is_shell_extension_active() {
+            return true;
+        }
+        let Some(conn) = self.session_conn() else {
+            return false;
+        };
+        Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.ScreenCast",
+        )
+        .ok()
+        .and_then(|p| p.get_property::<u32>("version").ok())
+        .is_some()
+    }
+
     // ---- displays ----------------------------------------------------------------------------
 
     fn mutter_displays(&self) -> Option<Vec<DisplayInfo>> {

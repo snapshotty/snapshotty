@@ -64,7 +64,7 @@ pub fn ai(env: &TabEnv) -> gtk4::Box {
         &agent_card,
         "AI CLI Timeout (seconds)",
         None,
-        15.0,
+        30.0,
         600.0,
         15.0,
         0,

@@ -112,12 +112,25 @@ pub fn present_onboarding(app: &gtk4::Application, ctx: Arc<AppContext>, force: 
     {
         let lbl = status_lbl.clone();
         cli_btn.connect_clicked(move |b| {
-            let _ = install_cli_link();
-            if is_gnome() {
-                let _ = install_and_enable_extension();
+            let (text, all_ok) = integration_report(
+                install_cli_link()
+                    .map(|p| p.display().to_string())
+                    .map_err(|e| e.to_string()),
+                is_gnome().then(|| {
+                    install_and_enable_extension()
+                        .map(|o| o.message)
+                        .map_err(|e| e.to_string())
+                }),
+            );
+            lbl.set_text(&text);
+            lbl.set_wrap(true);
+            if all_ok {
+                lbl.remove_css_class("error");
+                b.set_sensitive(false);
+            } else {
+                lbl.add_css_class("error");
+                b.set_label("Try Again");
             }
-            lbl.set_text("CLI & desktop integration installed.");
-            b.set_sensitive(false);
         });
     }
     sys_row.append(&status_lbl);
@@ -142,4 +155,63 @@ pub fn present_onboarding(app: &gtk4::Application, ctx: Arc<AppContext>, force: 
 
     win.set_child(Some(&root));
     win.present();
+}
+
+/// Builds the status text for "Install CLI & Extension" from the result of each step.
+/// `extension` is `None` outside GNOME. Returns the text and whether every step worked.
+fn integration_report(
+    cli: Result<String, String>,
+    extension: Option<Result<String, String>>,
+) -> (String, bool) {
+    let mut lines = Vec::new();
+    let mut all_ok = true;
+    match cli {
+        Ok(path) => lines.push(format!("Command line tool linked at {path}.")),
+        Err(e) => {
+            all_ok = false;
+            lines.push(format!("Command line tool was not installed: {e}"));
+        }
+    }
+    match extension {
+        Some(Ok(message)) => lines.push(message),
+        Some(Err(e)) => {
+            all_ok = false;
+            lines.push(format!("GNOME Shell extension was not installed: {e}"));
+        }
+        None => {}
+    }
+    (lines.join("\n"), all_ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::integration_report;
+
+    #[test]
+    fn success_reports_every_step_and_the_logout_hint() {
+        let (text, ok) = integration_report(
+            Ok("/home/u/.local/bin/snapshotty".into()),
+            Some(Ok("Extension installed. Log out and back in once.".into())),
+        );
+        assert!(ok);
+        assert!(text.contains("/home/u/.local/bin/snapshotty"));
+        assert!(text.contains("Log out and back in"));
+    }
+
+    #[test]
+    fn a_failed_step_is_reported_not_hidden() {
+        let (text, ok) = integration_report(Err("permission denied".into()), Some(Ok("ok".into())));
+        assert!(!ok);
+        assert!(text.contains("not installed: permission denied"));
+        let (text, ok) = integration_report(Ok("/x".into()), Some(Err("files missing".into())));
+        assert!(!ok);
+        assert!(text.contains("extension was not installed: files missing"));
+    }
+
+    #[test]
+    fn outside_gnome_only_the_cli_is_reported() {
+        let (text, ok) = integration_report(Ok("/x".into()), None);
+        assert!(ok);
+        assert!(!text.contains("extension"));
+    }
 }

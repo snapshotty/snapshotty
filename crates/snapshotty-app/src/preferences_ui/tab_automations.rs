@@ -1,6 +1,6 @@
 //! Automations Management Tab (with Visual Canvas editor launcher, recipe/TOML import/export & run log).
 
-use super::ui_kit::{TabEnv, badge, choose_file_open, pill_button, primary_button};
+use super::ui_kit::{TabEnv, badge, choose_file_open, confirm, pill_button, primary_button};
 use crate::state::AppAction;
 use gtk4::prelude::*;
 use snapshotty_automations::AutomationRecipeCodec;
@@ -108,11 +108,22 @@ pub fn automations(env: &TabEnv) -> gtk4::Box {
                 let k_d = k.clone();
                 let rl = env.reload.clone();
                 let aid = auto.id;
+                let name = auto.display_name().to_string();
                 del_btn.connect_clicked(move |_| {
-                    if let Ok(mut store) = k_d.ctx.automations.write() {
-                        store.delete(aid);
-                    }
-                    rl();
+                    let k_c = k_d.clone();
+                    let rl = rl.clone();
+                    confirm(
+                        k_d.parent_window().as_ref(),
+                        &format!("Delete \"{name}\"?"),
+                        "The automation and its steps are removed. This cannot be undone.",
+                        "Delete",
+                        move || {
+                            if let Ok(mut store) = k_c.ctx.automations.write() {
+                                store.delete(aid);
+                            }
+                            rl();
+                        },
+                    );
                 });
             }
 
