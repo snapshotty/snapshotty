@@ -1,8 +1,11 @@
 //! Core Settings Tabs: General, Menu Bar, Capture, Recording, Annotate, Quick Access, History.
 
 use super::sys_integration::{autostart_enabled, set_autostart, set_url_scheme_handler};
-use super::ui_kit::{TabEnv, apply_theme, opts};
+use super::ui_kit::{
+    TabEnv, apply_theme, choose_file_open, choose_file_save, confirm, message, opts, pill_button,
+};
 use crate::state::AppAction;
+use gtk4::prelude::*;
 use snapshotty_config::{
     AppearanceMode, ClipboardImageContentOption, ImageFormatOption, MagnifierSizeOption,
     MenuBarIconStyle, MenuBarItemKind, QuickAccessAnimationStyle, QuickAccessPosition,
@@ -101,7 +104,184 @@ pub fn general(env: &TabEnv) -> gtk4::Box {
         |p, path| p.general.export_location = path,
     );
 
+    settings_file_card(env, &k, &page);
+
     page
+}
+
+/// Import, export and reset of the settings file, plus the banner shown when `config.toml` was
+/// edited outside Snapshotty and Snapshotty refused to overwrite it.
+fn settings_file_card(env: &TabEnv, k: &super::ui_kit::Kit, page: &gtk4::Box) {
+    let card = k.card(page, Some("Settings File"));
+
+    if let Some(signature) = k.ctx.config_conflict() {
+        let holder = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let use_file = pill_button("Use the File");
+        let keep_app = pill_button("Keep App Settings");
+        holder.append(&use_file);
+        holder.append(&keep_app);
+        k.row(
+            &card,
+            "config.toml was changed outside Snapshotty",
+            Some("Snapshotty has not overwritten it. Choose which version to keep."),
+            &holder,
+        );
+        {
+            let k = k.clone();
+            let reload = env.reload.clone();
+            use_file.connect_clicked(move |_| {
+                let path = k.ctx.paths.config_toml();
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => match k.ctx.import_config_text(&text) {
+                        Ok(notes) => {
+                            k.toast_ok("Settings loaded from config.toml");
+                            if !notes.is_empty() {
+                                message(
+                                    k.parent_window().as_ref(),
+                                    "Loaded with notes",
+                                    &notes.join("\n"),
+                                );
+                            }
+                            reload();
+                        }
+                        Err(errors) => message(
+                            k.parent_window().as_ref(),
+                            "config.toml was not applied",
+                            &errors.join("\n"),
+                        ),
+                    },
+                    Err(e) => k.toast_err(&format!("Could not read config.toml: {e}")),
+                }
+            });
+        }
+        {
+            let k = k.clone();
+            let reload = env.reload.clone();
+            keep_app.connect_clicked(move |_| {
+                let k2 = k.clone();
+                let reload = reload.clone();
+                let signature = signature.clone();
+                confirm(
+                    k.parent_window().as_ref(),
+                    "Overwrite config.toml?",
+                    "The changes made to the file outside Snapshotty are discarded.",
+                    "Overwrite",
+                    move || match k2.ctx.keep_app_config(&signature) {
+                        Ok(()) => {
+                            k2.toast_ok("config.toml now matches your settings");
+                            reload();
+                        }
+                        Err(e) => k2.toast_err(&e),
+                    },
+                );
+            });
+        }
+    }
+
+    let k_exp = k.clone();
+    k.button_row(
+        &card,
+        "Export Settings…",
+        Some("Save your settings and automations as a config.toml file"),
+        "Export",
+        move |_| {
+            let k = k_exp.clone();
+            choose_file_save(
+                k.parent_window().as_ref(),
+                "Export Settings",
+                "config.toml",
+                &[("TOML", &["*.toml"])],
+                move |path| {
+                    let Some(text) = k.ctx.export_config_text() else {
+                        k.toast_err("Settings are busy; try again");
+                        return;
+                    };
+                    match std::fs::write(&path, text) {
+                        Ok(()) => k.toast_ok("Settings exported"),
+                        Err(e) => k.toast_err(&format!("Could not write the file: {e}")),
+                    }
+                },
+            );
+        },
+    );
+
+    let k_imp = k.clone();
+    let reload_imp = env.reload.clone();
+    k.button_row(
+        &card,
+        "Import Settings…",
+        Some("Replace your settings, and automations if the file has them"),
+        "Import",
+        move |_| {
+            let k = k_imp.clone();
+            let reload = reload_imp.clone();
+            choose_file_open(
+                k.parent_window().as_ref(),
+                "Import Settings",
+                &[("TOML", &["*.toml"])],
+                move |path| {
+                    let text = match std::fs::read_to_string(&path) {
+                        Ok(t) => t,
+                        Err(e) => {
+                            k.toast_err(&format!("Could not read the file: {e}"));
+                            return;
+                        }
+                    };
+                    let k2 = k.clone();
+                    confirm(
+                        k.parent_window().as_ref(),
+                        "Import these settings?",
+                        "Your current settings are replaced. Automations in the file replace yours.",
+                        "Import",
+                        move || match k2.ctx.import_config_text(&text) {
+                            Ok(notes) => {
+                                k2.toast_ok("Settings imported");
+                                if !notes.is_empty() {
+                                    message(
+                                        k2.parent_window().as_ref(),
+                                        "Imported with notes",
+                                        &notes.join("\n"),
+                                    );
+                                }
+                                reload();
+                            }
+                            Err(errors) => message(
+                                k2.parent_window().as_ref(),
+                                "Nothing was imported",
+                                &errors.join("\n"),
+                            ),
+                        },
+                    );
+                },
+            );
+        },
+    );
+
+    let k_rst = k.clone();
+    let reload_rst = env.reload.clone();
+    k.button_row(
+        &card,
+        "Reset All Settings",
+        Some("Return every setting to its default. Automations, history and files are kept"),
+        "Reset…",
+        move |_| {
+            let k = k_rst.clone();
+            let reload = reload_rst.clone();
+            confirm(
+                k_rst.parent_window().as_ref(),
+                "Reset all settings?",
+                "Every setting returns to its default. Automations, history and saved files are not touched.",
+                "Reset",
+                move || match k.ctx.reset_settings() {
+                    Ok(()) => {
+                        k.toast_ok("Settings reset to defaults");
+                        reload();
+                    }
+                    Err(e) => k.toast_err(&e),
+                },
+            );
+        },
+    );
 }
 
 pub fn menu_bar(env: &TabEnv) -> gtk4::Box {

@@ -6,8 +6,8 @@ use snapshotty_automations::{
     AutomationSecretStore, AutomationStore, AutomationTomlCodec,
 };
 use snapshotty_config::{
-    AppearanceMode, AutoImportStatus, ConfigurationSyncCoordinator, Preferences, PreferencesStore,
-    SecretStore,
+    AppearanceMode, AutoImportStatus, ConfigurationExporter, ConfigurationSyncCoordinator,
+    Preferences, PreferencesStore, SecretStore, SyncResult, SyncStatus,
 };
 use snapshotty_core::{
     CrashSentinel, DiagnosticLogCategory, DiagnosticLogLevel, DiagnosticLogger, L10n,
@@ -412,19 +412,116 @@ impl AppContext {
     }
 
     pub fn sync_config_toml(&self) {
-        if let Ok(sync) = self.config_sync.lock() {
-            // The automations section is rendered by the automations codec, the same one that reads
-            // it back, so hand edits round trip instead of being dropped.
-            let Some(section) = self
-                .automations
-                .read()
-                .ok()
-                .map(|a| AutomationTomlCodec::encode_store(&a, Some(&self.automation_folders)))
-            else {
-                return;
-            };
-            let _ = sync.sync_if_safe_with_automations_toml(&self.prefs_store, &section);
+        let _ = self.sync_config_toml_status();
+    }
+
+    /// The automations section of `config.toml`, rendered by the automations codec (the same one
+    /// that reads it back, so hand edits round trip instead of being dropped).
+    fn automations_toml_section(&self) -> Option<String> {
+        self.automations
+            .read()
+            .ok()
+            .map(|a| AutomationTomlCodec::encode_store(&a, Some(&self.automation_folders)))
+    }
+
+    /// Writes `config.toml` when that is safe and reports what happened. A
+    /// [`SyncStatus::Conflict`] means someone edited the file and Snapshotty left it alone.
+    pub fn sync_config_toml_status(&self) -> Option<SyncResult> {
+        let sync = self.config_sync.lock().ok()?;
+        let section = self.automations_toml_section()?;
+        sync.sync_if_safe_with_automations_toml(&self.prefs_store, &section)
+            .ok()
+    }
+
+    /// The signature of the externally edited `config.toml` that Snapshotty refused to overwrite,
+    /// or `None` when the file and the app agree.
+    pub fn config_conflict(&self) -> Option<String> {
+        let result = self.sync_config_toml_status()?;
+        (result.status == SyncStatus::Conflict).then(|| {
+            // An unreadable signature still has to be reported as a conflict.
+            result.observed_file_signature.unwrap_or_default()
+        })
+    }
+
+    /// Resolves a conflict by overwriting `config.toml` with the app's current settings.
+    pub fn keep_app_config(&self, observed_signature: &str) -> Result<(), String> {
+        let sync = self
+            .config_sync
+            .lock()
+            .map_err(|_| "config is busy".to_string())?;
+        let section = self
+            .automations_toml_section()
+            .ok_or_else(|| "automations are busy".to_string())?;
+        sync.force_sync_with_automations_toml(
+            &self.prefs_store,
+            &section,
+            Some(observed_signature).filter(|s| !s.is_empty()),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    /// Replaces the settings (and automations, when the text has them) with a `config.toml`.
+    /// Nothing is applied when validation fails. Returns warnings to show the user.
+    pub fn import_config_text(&self, toml: &str) -> Result<Vec<String>, Vec<String>> {
+        let outcome = {
+            let sync = self
+                .config_sync
+                .lock()
+                .map_err(|_| vec!["config is busy".to_string()])?;
+            let mut ignored = serde_json::Value::Null;
+            sync.import_and_replace(&self.prefs_store, &mut ignored, toml)
+                .map_err(|errs| {
+                    errs.iter()
+                        .map(|e| {
+                            if e.path.is_empty() {
+                                e.message.clone()
+                            } else {
+                                format!("{}: {}", e.path, e.message)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })?
+        };
+        let mut notes = outcome.warnings;
+        if let Ok(mut store) = self.automations.write() {
+            notes.extend(apply_config_automations(
+                &mut store,
+                toml,
+                Some(&self.automation_folders),
+            ));
         }
+        let current = self.prefs_store.get();
+        L10n::set_language(current.general.language);
+        self.logger.set_enabled(current.general.diagnostics_enabled);
+        self.sync_config_toml();
+        Ok(notes)
+    }
+
+    /// The settings and automations as a `config.toml` document.
+    pub fn export_config_text(&self) -> Option<String> {
+        let section = self.automations_toml_section()?;
+        Some(ConfigurationExporter::export_with_automations_toml(
+            &self.prefs_store.get(),
+            &section,
+        ))
+    }
+
+    /// Returns every setting to its default. Automations, history and files are kept.
+    pub fn reset_settings(&self) -> Result<(), String> {
+        let sync = self
+            .config_sync
+            .lock()
+            .map_err(|_| "config is busy".to_string())?;
+        let section = self
+            .automations_toml_section()
+            .ok_or_else(|| "automations are busy".to_string())?;
+        sync.reset_preferences_with_automations_toml(&self.prefs_store, &section)
+            .map_err(|e| e.to_string())?;
+        let current = self.prefs_store.get();
+        L10n::set_language(current.general.language);
+        self.logger.set_enabled(current.general.diagnostics_enabled);
+        Ok(())
     }
 
     pub fn save_portal_tokens(&self) {

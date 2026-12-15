@@ -2591,12 +2591,61 @@ impl ConfigurationSyncCoordinator {
             }
         }
 
-        let prefs = store.get();
-        let exported = ConfigurationExporter::export(&prefs, automations);
-        let exported_sig = Self::content_signature(&exported);
-        Self::write_atomic(&self.config_path, &exported)?;
+        let exported = ConfigurationExporter::export(&store.get(), automations);
+        self.write_exported(store, &exported)
+    }
+
+    /// [`Self::force_sync_after_confirmation`] with the automations section supplied as finished
+    /// TOML, for callers that render it with the automations codec.
+    pub fn force_sync_with_automations_toml(
+        &self,
+        store: &PreferencesStore,
+        automations_toml: &str,
+        expected_file_signature: Option<&str>,
+    ) -> Result<PathBuf> {
+        if let Some(expected) = expected_file_signature {
+            if !self.config_path.exists() {
+                return Err(anyhow!(
+                    "config.toml changed (missing) since conflict confirmation"
+                ));
+            }
+            let current = Self::content_signature(&fs::read_to_string(&self.config_path)?);
+            if current != expected {
+                return Err(anyhow!(
+                    "config.toml changed again since confirmation; review and retry"
+                ));
+            }
+        }
+        let exported =
+            ConfigurationExporter::export_with_automations_toml(&store.get(), automations_toml);
+        self.write_exported(store, &exported)
+    }
+
+    fn write_exported(&self, store: &PreferencesStore, exported: &str) -> Result<PathBuf> {
+        let exported_sig = Self::content_signature(exported);
+        Self::write_atomic(&self.config_path, exported)?;
         store.update(|p| p.config_last_applied_signature = Some(exported_sig))?;
         Ok(self.config_path.clone())
+    }
+
+    /// Returns every preference to its default (keeping the approved CLI callers) and rewrites
+    /// `config.toml`. Unlike [`Self::restore_defaults`] it leaves automations alone: the caller
+    /// passes the current automations section, which is written back unchanged.
+    pub fn reset_preferences_with_automations_toml(
+        &self,
+        store: &PreferencesStore,
+        automations_toml: &str,
+    ) -> Result<()> {
+        let mut defaults = Preferences {
+            cli_approved_callers: store.get().cli_approved_callers,
+            ..Default::default()
+        };
+        let exported =
+            ConfigurationExporter::export_with_automations_toml(&defaults, automations_toml);
+        defaults.config_last_applied_signature = Some(Self::content_signature(&exported));
+        Self::write_atomic(&self.config_path, &exported)?;
+        store.replace(defaults)?;
+        Ok(())
     }
 
     /// Explicit import: validates all-or-nothing, replaces managed `config.toml`, applies to
@@ -2902,6 +2951,89 @@ buttons = ["copy:C", "unknown_btn:X"]
                     conflict.observed_file_signature.as_deref()
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn keeping_the_apps_settings_overwrites_the_external_edit_once_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let store = PreferencesStore::new(&paths).unwrap();
+        let coord = ConfigurationSyncCoordinator::new(&paths);
+        coord
+            .sync_if_safe_with_automations_toml(&store, "")
+            .unwrap();
+        fs::write(
+            paths.config_toml(),
+            "schema_version = 1\n[general]\nplay_sounds = false\n",
+        )
+        .unwrap();
+        let conflict = coord
+            .sync_if_safe_with_automations_toml(&store, "")
+            .unwrap();
+        assert_eq!(conflict.status, SyncStatus::Conflict);
+
+        coord
+            .force_sync_with_automations_toml(
+                &store,
+                "",
+                conflict.observed_file_signature.as_deref(),
+            )
+            .unwrap();
+        let text = fs::read_to_string(paths.config_toml()).unwrap();
+        assert!(!text.contains("play_sounds = false"));
+        // The signature was recorded, so the next sync is clean.
+        assert_eq!(
+            coord
+                .sync_if_safe_with_automations_toml(&store, "")
+                .unwrap()
+                .status,
+            SyncStatus::AlreadyCurrent
+        );
+    }
+
+    #[test]
+    fn reset_restores_defaults_but_keeps_approved_callers_and_automations() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let store = PreferencesStore::new(&paths).unwrap();
+        let coord = ConfigurationSyncCoordinator::new(&paths);
+        store
+            .update(|p| {
+                p.history.retention_days = 7;
+                p.cli_approved_callers
+                    .push(crate::preferences::CliApprovedCaller {
+                        key: "k".into(),
+                        display_name: "Caller".into(),
+                        app_id: None,
+                        path: "/usr/bin/c".into(),
+                        decision: crate::preferences::CliCallerDecision::Allow,
+                        created_at: chrono::Utc::now(),
+                        last_used_at: chrono::Utc::now(),
+                    });
+            })
+            .unwrap();
+        let section = "[automations]\n# kept\n";
+        coord
+            .sync_if_safe_with_automations_toml(&store, section)
+            .unwrap();
+
+        coord
+            .reset_preferences_with_automations_toml(&store, section)
+            .unwrap();
+        assert_eq!(store.get().history.retention_days, 30);
+        assert_eq!(store.get().cli_approved_callers.len(), 1);
+        assert!(
+            fs::read_to_string(paths.config_toml())
+                .unwrap()
+                .contains("# kept")
+        );
+        assert_eq!(
+            coord
+                .sync_if_safe_with_automations_toml(&store, section)
+                .unwrap()
+                .status,
+            SyncStatus::AlreadyCurrent
         );
     }
 
