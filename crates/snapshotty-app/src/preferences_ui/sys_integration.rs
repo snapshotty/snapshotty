@@ -11,9 +11,9 @@ use std::process::Command;
 pub const EXTENSION_UUID: &str = "snapshotty-shell@snapshotty.app";
 
 /// What `Ping()` answers in the bundled extension. A test keeps this in step with `extension.js`.
-pub const BUNDLED_EXTENSION_VERSION: &str = "1.1.0";
+pub const BUNDLED_EXTENSION_VERSION: &str = "1.2.0";
 /// The `version` in the bundled extension's `metadata.json`. A test keeps this in step too.
-pub const BUNDLED_EXTENSION_METADATA_VERSION: u32 = 2;
+pub const BUNDLED_EXTENSION_METADATA_VERSION: u32 = 3;
 
 /// How the GNOME Shell extension on this machine compares with the one bundled with the app.
 #[derive(Debug, Clone, PartialEq, Eq)]

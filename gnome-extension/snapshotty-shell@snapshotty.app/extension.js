@@ -9,6 +9,17 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import {isSafeCapturePath, senderIsAllowed} from './auth.js';
+import {windowClip} from './capture.js';
+
+// Meta.Rectangle became Mtk.Rectangle in GNOME 46; take whichever this Shell has.
+let ClipRectangle = null;
+try {
+    ClipRectangle = (await import('gi://Mtk')).default.Rectangle;
+} catch (_e) {
+    ClipRectangle = Meta.Rectangle ?? null;
+}
+
+Gio._promisify(Shell.Screenshot, 'composite_to_stream');
 
 // `Id` the Snapshotty StatusNotifierItem advertises; used to place the recording controls beside it.
 const TRAY_ITEM_ID = 'snapshotty';
@@ -120,7 +131,7 @@ export default class SnapshottyShellExtension extends Extension {
 
     // Version probe; the only method open to every caller.
     Ping() {
-        return '1.1.0';
+        return '1.2.0';
     }
 
     // Answers an unauthorised caller with an error and returns false.
@@ -286,6 +297,22 @@ export default class SnapshottyShellExtension extends Extension {
                 invocation.return_value(new GLib.Variant('(b)', [false]));
                 return;
             }
+            // Paint the window's own actor: other windows and popups in front of it do not show up,
+            // and the corners and shadow keep their transparency. Falls back to grabbing the
+            // screen area below when the actor cannot be painted (for example a minimized window).
+            try {
+                await this._captureWindowActor(targetWin, includeShadow, outputPath);
+                invocation.return_value(new GLib.Variant('(b)', [true]));
+                return;
+            } catch (e) {
+                log(`snapshotty: window actor capture failed (${e}); grabbing the screen area instead`);
+                try {
+                    Gio.File.new_for_path(outputPath).delete(null);
+                } catch (_e) {
+                    // Nothing was written.
+                }
+            }
+
             const rect = targetWin.get_frame_rect();
             const pad = includeShadow ? 24 : 0;
             const sx = Math.max(0, rect.x - pad);
@@ -300,6 +327,29 @@ export default class SnapshottyShellExtension extends Extension {
             invocation.return_value(new GLib.Variant('(b)', [true]));
         } catch (_e) {
             invocation.return_value(new GLib.Variant('(b)', [false]));
+        }
+    }
+
+    async _captureWindowActor(win, includeShadow, outputPath) {
+        const actor = win.get_compositor_private();
+        if (!actor)
+            throw new Error('the window has no actor');
+        const clip = windowClip(win.get_frame_rect(), actor.get_position(), includeShadow);
+        let rectangle = null;
+        if (clip) {
+            if (!ClipRectangle)
+                throw new Error('no rectangle type to clip with');
+            rectangle = new ClipRectangle(clip);
+        }
+        const content = actor.paint_to_content(rectangle);
+        if (!content)
+            throw new Error('the window could not be painted');
+        const texture = content.get_texture();
+        const stream = Gio.File.new_for_path(outputPath).create(Gio.FileCreateFlags.NONE, null);
+        try {
+            await Shell.Screenshot.composite_to_stream(texture, 0, 0, -1, -1, 1, null, 0, 0, 1, stream);
+        } finally {
+            stream.close(null);
         }
     }
 

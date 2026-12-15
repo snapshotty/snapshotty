@@ -68,6 +68,7 @@ brand-check:
 test-extension:
 	dbus-run-session -- gjs -m gnome-extension/tests/auth_test.js
 	dbus-run-session -- gjs -m gnome-extension/tests/bridge_pattern_test.js
+	dbus-run-session -- gjs -m gnome-extension/tests/capture_test.js
 
 validate-desktop:
 	desktop-file-validate packaging/snapshotty.desktop packaging/snapshotty-autostart.desktop
