@@ -335,7 +335,18 @@ pub fn attach_file_drag_source<F, C>(
 {
     let drag = gtk4::DragSource::new();
     drag.set_actions(gdk::DragAction::COPY);
+    // A drag that nobody accepted also ends with drag-end; only a real drop counts as completed.
+    let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let cancelled = cancelled.clone();
+        drag.connect_drag_cancel(move |_, _, _| {
+            cancelled.set(true);
+            false
+        });
+    }
+    let cancelled_prepare = cancelled.clone();
     drag.connect_prepare(move |_src, _x, _y| {
+        cancelled_prepare.set(false);
         let path = path_provider()?;
         if !path.exists() {
             return None;
@@ -349,7 +360,7 @@ pub fn attach_file_drag_source<F, C>(
         Some(gdk::ContentProvider::new_union(&[p1, p2]))
     });
     drag.connect_drag_end(move |_src, _drag_obj, delete_data| {
-        if !delete_data {
+        if !delete_data && !cancelled.replace(false) {
             on_drag_completed();
         }
     });

@@ -7,9 +7,9 @@ use super::ui_kit::{
 use crate::state::AppAction;
 use gtk4::prelude::*;
 use snapshotty_config::{
-    AppearanceMode, ClipboardImageContentOption, ImageFormatOption, MagnifierSizeOption,
-    MenuBarIconStyle, MenuBarItemKind, QuickAccessAnimationStyle, QuickAccessPosition,
-    RecordingOutputMode, VideoFormat, VideoQuality,
+    AnnotateClipboardImageBehavior, AppearanceMode, ClipboardImageContentOption, ImageFormatOption,
+    MagnifierSizeOption, MenuBarIconStyle, MenuBarItemKind, QuickAccessAnimationStyle,
+    QuickAccessPosition, RecordingOutputMode, VideoFormat, VideoQuality,
 };
 use snapshotty_core::AppLanguage;
 
@@ -687,6 +687,31 @@ pub fn annotate(env: &TabEnv) -> gtk4::Box {
     );
 
     let card = k.card(&page, Some("Annotation Studio Defaults"));
+    k.dropdown_row(
+        &card,
+        "When opened with no file",
+        Some("What to do if the clipboard holds an image"),
+        opts(&[
+            (AnnotateClipboardImageBehavior::Ask, "Ask"),
+            (
+                AnnotateClipboardImageBehavior::LoadAutomatically,
+                "Annotate it automatically",
+            ),
+            (
+                AnnotateClipboardImageBehavior::DoNothing,
+                "Ignore the clipboard",
+            ),
+        ]),
+        |p| p.annotate.clipboard_image_open_behavior,
+        |p, v| p.annotate.clipboard_image_open_behavior = v,
+    );
+    k.switch_row(
+        &card,
+        "Close window after dragging out",
+        Some("Close Annotation Studio once its Drag button dropped the image somewhere"),
+        |p| p.annotate.close_after_drag,
+        |p, v| p.annotate.close_after_drag = v,
+    );
     k.switch_row(
         &card,
         "Remember last selected tool",

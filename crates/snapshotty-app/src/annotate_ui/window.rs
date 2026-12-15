@@ -3,6 +3,7 @@
 use super::canvas_view::{ChangeKind, EditorCore, decode_image_file};
 use super::sidebars::{build_left_sidebar, build_right_sidebar};
 use crate::backend::SystemClipboard;
+use crate::design_system::attach_file_drag_source;
 use crate::history::upload_file_with_configured_provider;
 use crate::overlays::common::run_blocking;
 use crate::quick_access::QuickAccessPinManager;
@@ -14,7 +15,7 @@ use image::DynamicImage;
 use snapshotty_annotate::{
     AnnotateState, AnnotationKind, AnnotationSessionData, PersistedCombineSession,
 };
-use snapshotty_config::{AnnotationToolType, ImageFormatOption};
+use snapshotty_config::{AnnotateClipboardImageBehavior, AnnotationToolType, ImageFormatOption};
 use snapshotty_core::{
     CaptureKind, CaptureNamingContext, CaptureOutputNaming, Size, SnapshottyPaths,
 };
@@ -61,22 +62,89 @@ impl AnnotateWindowManager {
             }
             self.launch_editor(p, Vec::new(), quick_access_id);
         } else {
-            let dialog = gtk4::FileDialog::builder()
-                .title("Open Image to Annotate")
-                .build();
-            let this = self.clone();
-            dialog.open(
-                gtk4::Window::NONE,
-                gtk4::gio::Cancellable::NONE,
-                move |res| {
-                    if let Ok(file) = res
-                        && let Some(p) = file.path()
-                    {
-                        this.launch_editor(p, Vec::new(), quick_access_id);
-                    }
-                },
-            );
+            self.open_without_a_file(quick_access_id);
         }
+    }
+
+    /// Opened with no file: depending on the "clipboard image" setting, annotate the image on the
+    /// clipboard (after asking, or at once) or go straight to the file picker.
+    fn open_without_a_file(self: &Rc<Self>, quick_access_id: Option<Uuid>) {
+        let behavior = self.ctx.prefs().annotate.clipboard_image_open_behavior;
+        if behavior == AnnotateClipboardImageBehavior::DoNothing {
+            self.pick_file(quick_access_id);
+            return;
+        }
+        let this = self.clone();
+        run_blocking(
+            SystemClipboard::read_image_rgba,
+            move |image| match clipboard_open_plan(behavior, image.is_some()) {
+                ClipboardOpenPlan::PickFile => this.pick_file(quick_access_id),
+                ClipboardOpenPlan::OpenClipboard => {
+                    if let Some(image) = image {
+                        this.open_clipboard_image(image, quick_access_id);
+                    }
+                }
+                ClipboardOpenPlan::Ask => {
+                    let Some(image) = image else { return };
+                    let dialog = gtk4::AlertDialog::builder()
+                        .modal(false)
+                        .message("Annotate the image on the clipboard?")
+                        .detail(format!(
+                            "The clipboard holds a {}×{} image.",
+                            image.width(),
+                            image.height()
+                        ))
+                        .buttons(["Choose a File…", "Annotate Clipboard Image"])
+                        .cancel_button(0)
+                        .default_button(1)
+                        .build();
+                    let this2 = this.clone();
+                    dialog.choose(
+                        gtk4::Window::NONE,
+                        gtk4::gio::Cancellable::NONE,
+                        move |choice| match choice {
+                            Ok(1) => this2.open_clipboard_image(image, quick_access_id),
+                            Ok(_) => this2.pick_file(quick_access_id),
+                            Err(_) => {}
+                        },
+                    );
+                }
+            },
+        );
+    }
+
+    fn open_clipboard_image(
+        self: &Rc<Self>,
+        image: image::RgbaImage,
+        quick_access_id: Option<Uuid>,
+    ) {
+        match save_annotation_image_to(&self.ctx, &image, None) {
+            Ok(path) => self.launch_editor(path, Vec::new(), quick_access_id),
+            Err(err) => toast(
+                &self.ctx,
+                "Cannot open the clipboard image",
+                Some(err.to_string()),
+                true,
+            ),
+        }
+    }
+
+    fn pick_file(self: &Rc<Self>, quick_access_id: Option<Uuid>) {
+        let dialog = gtk4::FileDialog::builder()
+            .title("Open Image to Annotate")
+            .build();
+        let this = self.clone();
+        dialog.open(
+            gtk4::Window::NONE,
+            gtk4::gio::Cancellable::NONE,
+            move |res| {
+                if let Ok(file) = res
+                    && let Some(p) = file.path()
+                {
+                    this.launch_editor(p, Vec::new(), quick_access_id);
+                }
+            },
+        );
     }
 
     pub fn open_combine(self: &Rc<Self>, files: Vec<PathBuf>) {
@@ -457,9 +525,53 @@ impl AnnotateWindowManager {
         bar.append(&cutout_btn);
         bar.append(&copy_btn);
         bar.append(&pin_btn);
+        let drag_chip = gtk4::Button::with_label("Drag");
+        drag_chip.set_tooltip_text(Some(
+            "Drag the annotated image into another app, a browser or a folder",
+        ));
+        {
+            let c = core.clone();
+            let ctx = self.ctx.clone();
+            let win = win.clone();
+            attach_file_drag_source(
+                &drag_chip,
+                {
+                    let c = c.clone();
+                    let ctx = ctx.clone();
+                    move || export_temp_png(&ctx, &c).ok()
+                },
+                move || {
+                    if ctx.prefs().annotate.close_after_drag {
+                        win.close();
+                    }
+                },
+            );
+        }
         bar.append(&upload_btn);
+        bar.append(&drag_chip);
         bar.append(&save_btn);
         bar
+    }
+}
+
+/// What to do when Annotation Studio is opened without a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipboardOpenPlan {
+    PickFile,
+    OpenClipboard,
+    Ask,
+}
+
+fn clipboard_open_plan(
+    behavior: AnnotateClipboardImageBehavior,
+    clipboard_has_image: bool,
+) -> ClipboardOpenPlan {
+    match (behavior, clipboard_has_image) {
+        (AnnotateClipboardImageBehavior::DoNothing, _) | (_, false) => ClipboardOpenPlan::PickFile,
+        (AnnotateClipboardImageBehavior::LoadAutomatically, true) => {
+            ClipboardOpenPlan::OpenClipboard
+        }
+        (AnnotateClipboardImageBehavior::Ask, true) => ClipboardOpenPlan::Ask,
     }
 }
 
@@ -946,5 +1058,22 @@ mod tests {
         shortcuts.set_annotate_tool_enabled(Arrow, false);
         assert_eq!(starting_tool(Arrow, Some(Blur), &shortcuts), Selection);
         assert_eq!(starting_tool(Mockup, None, &shortcuts), Selection);
+    }
+
+    #[test]
+    fn the_clipboard_setting_decides_how_a_file_less_open_starts() {
+        use AnnotateClipboardImageBehavior as B;
+        use ClipboardOpenPlan as P;
+        assert_eq!(clipboard_open_plan(B::DoNothing, true), P::PickFile);
+        assert_eq!(clipboard_open_plan(B::Ask, false), P::PickFile);
+        assert_eq!(
+            clipboard_open_plan(B::LoadAutomatically, false),
+            P::PickFile
+        );
+        assert_eq!(
+            clipboard_open_plan(B::LoadAutomatically, true),
+            P::OpenClipboard
+        );
+        assert_eq!(clipboard_open_plan(B::Ask, true), P::Ask);
     }
 }
