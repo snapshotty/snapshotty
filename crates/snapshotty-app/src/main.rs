@@ -225,6 +225,46 @@ fn main() {
             });
         }
 
+        // An out-of-date GNOME extension keeps running after an app update (and old copies lack the
+        // caller check), so say so once per bundled version.
+        if snapshotty_app::preferences_ui::sys_integration::is_gnome() {
+            use snapshotty_app::preferences_ui::sys_integration as sys;
+            let ctx_probe = ctx.clone();
+            let display_probe = display.clone();
+            let ctx_notice = ctx.clone();
+            run_blocking(
+                move || {
+                    let health = sys::classify_extension(
+                        sys::installed_extension_metadata_version(),
+                        display_probe.shell_extension_version().as_deref(),
+                    );
+                    let key = format!("extension-update:{}", sys::BUNDLED_EXTENSION_VERSION);
+                    let already_told = ctx_probe
+                        .seen_feature_intros
+                        .read()
+                        .is_ok_and(|seen| seen.contains(&key));
+                    (health, key, already_told)
+                },
+                move |(health, key, already_told)| {
+                    let Some(advice) = health.advice().filter(|_| !already_told) else {
+                        return;
+                    };
+                    if !health.needs_attention() {
+                        return;
+                    }
+                    ctx_notice.dispatch(AppAction::ShowToast {
+                        title: "GNOME extension needs attention".into(),
+                        body: Some(format!("{advice} (Settings → Permissions)")),
+                        is_error: true,
+                    });
+                    if let Ok(mut seen) = ctx_notice.seen_feature_intros.write() {
+                        seen.insert(key);
+                    }
+                    ctx_notice.save_portal_tokens();
+                },
+            );
+        }
+
         let mut rx = ctx.action_tx.subscribe();
         let app_c = gtk_app.clone();
         let ctx_c = ctx.clone();

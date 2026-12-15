@@ -29,6 +29,16 @@ pub enum SecretBackend {
     EncryptedVault,
 }
 
+impl SecretBackend {
+    /// Where secrets live, in words for Settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SecretService => "the desktop keyring",
+            Self::EncryptedVault => "this computer's encrypted vault file",
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct VaultPayload {
     #[serde(default)]
@@ -37,7 +47,12 @@ struct VaultPayload {
 
 /// Cross-session secret store backed by Linux Secret Service (`org.freedesktop.secrets` over
 /// D-Bus) when an unlocked session keyring is available, with automatic transparent fallback
-/// to a machine-bound AES-256-GCM encrypted vault file (`0600`) at `<data_dir>/.vault.enc`.
+/// to an AES-256-GCM encrypted vault file (`0600`) at `<data_dir>/.vault.enc`.
+///
+/// The vault key is derived from `/etc/machine-id` and the user id, both readable by any process of
+/// that user. The vault therefore protects a copy of the file that leaves this machine (a backup, a
+/// synced folder), not a process already running as the user. The keyring is the real protection,
+/// so secrets found in the vault are moved there as soon as it is available.
 pub struct SecretStore {
     vault_path: PathBuf,
     prefer_secret_service: bool,
@@ -94,8 +109,12 @@ impl SecretStore {
             if val.is_some() {
                 return Ok(val);
             }
-            // Also check vault in case the entry was previously written during a headless run.
+            // Also check vault in case the entry was previously written during a headless run, and
+            // move it into the keyring now that one is available.
             if let Ok(Some(vault_val)) = self.vault_get(service, key) {
+                if Self::dbus_set(service, key, &vault_val).is_ok() {
+                    let _ = self.vault_delete(service, key);
+                }
                 return Ok(Some(vault_val));
             }
             return Ok(None);

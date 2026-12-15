@@ -1,10 +1,10 @@
 //! Permissions, Command Line / MCP, and Advanced Settings Tabs.
 
 use super::sys_integration::{
-    CliLinkStatus, cli_link_status, dbus_name_has_owner, desktop_name, extension_installed,
-    extension_state, install_and_enable_extension, install_cli_link, is_gnome,
-    portal_interface_version, remove_cli_link, secret_service_present, session_type,
-    status_notifier_host_present,
+    CliLinkStatus, ExtensionHealth, classify_extension, cli_link_status, dbus_name_has_owner,
+    desktop_name, extension_installed, extension_state, install_and_enable_extension,
+    install_cli_link, installed_extension_metadata_version, is_gnome, portal_interface_version,
+    remove_cli_link, secret_service_present, session_type, status_notifier_host_present,
 };
 use super::ui_kit::{TabEnv, badge, confirm, copy_text};
 use crate::state::AppAction;
@@ -81,17 +81,35 @@ pub fn permissions(env: &TabEnv) -> gtk4::Box {
     let ext_card = k.card(&page, Some("GNOME Shell Extension"));
     let installed = extension_installed();
     let ext_state = extension_state().unwrap_or_else(|| "Not installed".into());
+    let health = classify_extension(
+        installed_extension_metadata_version(),
+        env.display.shell_extension_version().as_deref(),
+    );
+    let base_description = if is_gnome() {
+        "Provides accurate window bounds, active window queries, desktop-icon toggle & native hotkeys on Wayland"
+    } else {
+        "Optional outside GNOME Shell"
+    };
+    let description = match health.advice() {
+        Some(advice) => format!("{base_description}\n{advice}"),
+        None => base_description.to_string(),
+    };
     k.row(
         &ext_card,
         "Snapshotty GNOME Shell Bridge",
-        Some(if is_gnome() {
-            "Provides accurate window bounds, active window queries, desktop-icon toggle & native hotkeys on Wayland"
-        } else {
-            "Optional outside GNOME Shell"
-        }),
+        Some(&description),
         &badge(
-            if installed { &ext_state } else { "Not Installed" },
-            if ext_state.eq_ignore_ascii_case("enabled") || ext_state.eq_ignore_ascii_case("active") {
+            if !installed {
+                "Not Installed"
+            } else if health.needs_attention() {
+                "Needs Attention"
+            } else {
+                &ext_state
+            },
+            if !health.needs_attention()
+                && (ext_state.eq_ignore_ascii_case("enabled")
+                    || ext_state.eq_ignore_ascii_case("active"))
+            {
                 "ok"
             } else {
                 "warn"
@@ -102,9 +120,17 @@ pub fn permissions(env: &TabEnv) -> gtk4::Box {
     let rl = env.reload.clone();
     k.button_row(
         &ext_card,
-        "Install & Enable GNOME Extension",
+        if health == ExtensionHealth::FilesOutdated {
+            "Update GNOME Extension"
+        } else {
+            "Install & Enable GNOME Extension"
+        },
         None,
-        "Install Extension",
+        if health == ExtensionHealth::FilesOutdated {
+            "Update Extension"
+        } else {
+            "Install Extension"
+        },
         move |_| match install_and_enable_extension() {
             Ok(outcome) => {
                 if !outcome.enabled {

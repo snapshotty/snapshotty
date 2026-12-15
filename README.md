@@ -31,7 +31,7 @@ Linux power users shouldn't have to stitch together five separate tools to captu
 - **Zero Electron overhead** — compiled Rust binaries (`snapshotty-app` + `snapshotty` CLI) with GTK4, Cairo, Pango, PipeWire/GStreamer, and SQLite.
 - **Wayland-native & X11-ready** — XDG Desktop Portals, PipeWire screencast, GNOME Shell companion extension, and X11 fallback.
 - **Scriptable & agent-native** — JSON-first CLI, Unix domain socket IPC with peer verification, `snapshotty://` deep links, visual workflow automations, and an integrated Model Context Protocol (MCP) server.
-- **Privacy-first** — offline OCR, local secret encryption, loopback-only enforcement for local AI runtimes, and explicit consent gating for any remote provider.
+- **Privacy-first** — offline OCR, secrets kept in the desktop keyring (with an encrypted-file fallback), loopback-only enforcement for local AI runtimes, and explicit consent gating for any remote provider.
 
 ---
 

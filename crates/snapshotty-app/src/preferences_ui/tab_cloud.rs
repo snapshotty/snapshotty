@@ -82,18 +82,17 @@ pub fn cloud(env: &TabEnv) -> gtk4::Box {
         .is_some();
     let cred_status = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
     cred_status.append(&badge(
-        if has_s3 {
-            "Stored in Secret Service"
-        } else {
-            "Not set"
-        },
+        if has_s3 { "Stored securely" } else { "Not set" },
         if has_s3 { "ok" } else { "neutral" },
     ));
     let k_cred = k.clone();
     k.button_row(
         &cred_card,
         "Configure Access Credentials",
-        Some("S3/R2 Access Key + Secret Key, or API token stored securely in Secret Service"),
+        Some(&format!(
+            "S3/R2 Access Key + Secret Key, or API token. Kept in {}.",
+            k.ctx.secrets.active_backend().label()
+        )),
         "Edit Credentials…",
         move |_| {
             let win = k_cred.parent_window();
@@ -127,7 +126,10 @@ pub fn cloud(env: &TabEnv) -> gtk4::Box {
                                 .secrets
                                 .set("snapshotty.cloud", "imgbb_api_key", vals[2].trim());
                     }
-                    k2.toast_ok("Saved cloud credentials to Secret Service");
+                    k2.toast_ok(&format!(
+                        "Saved cloud credentials to {}",
+                        k2.ctx.secrets.active_backend().label()
+                    ));
                     Ok(())
                 },
             );

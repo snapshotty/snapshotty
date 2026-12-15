@@ -885,6 +885,13 @@ impl DisplayBackend {
         active
     }
 
+    /// The version the running GNOME Shell extension answers `Ping()` with, if it answers.
+    pub fn shell_extension_version(&self) -> Option<String> {
+        self.shell_proxy()
+            .and_then(|p| p.call::<_, _, (String,)>("Ping", &()).ok())
+            .map(|(v,)| v)
+    }
+
     /// Whether anything can capture the screen right now: the Snapshotty GNOME Shell extension, or
     /// the desktop's ScreenCast portal. Linux has no standing screen-recording permission; the
     /// portal asks per session, so the only thing worth reporting is whether a capture path exists.

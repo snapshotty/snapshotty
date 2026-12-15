@@ -77,7 +77,10 @@ pub fn ai(env: &TabEnv) -> gtk4::Box {
     k.button_row(
         &agent_card,
         "Add Custom OpenAI-Compatible Endpoint",
-        Some("Stored with API key in Linux Secret Service"),
+        Some(&format!(
+            "The API key is kept in {}.",
+            k.ctx.secrets.active_backend().label()
+        )),
         "Add Endpoint…",
         move |_| {
             let win = k_ep.parent_window();

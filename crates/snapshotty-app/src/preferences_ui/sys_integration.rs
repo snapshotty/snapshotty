@@ -10,6 +10,103 @@ use std::process::Command;
 
 pub const EXTENSION_UUID: &str = "snapshotty-shell@snapshotty.app";
 
+/// What `Ping()` answers in the bundled extension. A test keeps this in step with `extension.js`.
+pub const BUNDLED_EXTENSION_VERSION: &str = "1.1.0";
+/// The `version` in the bundled extension's `metadata.json`. A test keeps this in step too.
+pub const BUNDLED_EXTENSION_METADATA_VERSION: u32 = 2;
+
+/// How the GNOME Shell extension on this machine compares with the one bundled with the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtensionHealth {
+    NotInstalled,
+    /// The files in the extensions folder are older than the bundled ones: reinstall.
+    FilesOutdated,
+    /// The files are current but Shell still runs an older copy: log out and back in.
+    RunningOutdated {
+        running: String,
+    },
+    /// The files are current but Shell has not loaded the extension.
+    NotRunning,
+    Current,
+}
+
+impl ExtensionHealth {
+    /// A sentence for Settings, or `None` when there is nothing to say.
+    pub fn advice(&self) -> Option<&'static str> {
+        match self {
+            Self::FilesOutdated => Some(
+                "A newer version of the extension ships with this app. Update it, then log out and back in once.",
+            ),
+            Self::RunningOutdated { .. } => Some(
+                "The extension files are up to date but GNOME Shell still runs the old version. Log out and back in once.",
+            ),
+            Self::NotRunning => Some(
+                "The extension is installed but GNOME Shell has not loaded it. Log out and back in, or enable it.",
+            ),
+            Self::NotInstalled | Self::Current => None,
+        }
+    }
+
+    /// Needs the user to act (not merely "not installed", which is a choice).
+    pub fn needs_attention(&self) -> bool {
+        matches!(
+            self,
+            Self::FilesOutdated | Self::RunningOutdated { .. } | Self::NotRunning
+        )
+    }
+}
+
+/// `a < b` for dotted numeric versions (`1.0.0` < `1.1.0`); a part that is not a number counts as 0.
+fn version_less_than(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.trim()
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0))
+            .collect()
+    };
+    let (mut pa, mut pb) = (parts(a), parts(b));
+    let len = pa.len().max(pb.len());
+    pa.resize(len, 0);
+    pb.resize(len, 0);
+    pa < pb
+}
+
+/// Compares the installed extension (files and the version Shell answers with) to the bundled one.
+pub fn classify_extension(
+    installed_metadata_version: Option<u32>,
+    running_version: Option<&str>,
+) -> ExtensionHealth {
+    let Some(installed) = installed_metadata_version else {
+        return ExtensionHealth::NotInstalled;
+    };
+    if installed < BUNDLED_EXTENSION_METADATA_VERSION {
+        return ExtensionHealth::FilesOutdated;
+    }
+    match running_version {
+        None => ExtensionHealth::NotRunning,
+        Some(v) if version_less_than(v, BUNDLED_EXTENSION_VERSION) => {
+            ExtensionHealth::RunningOutdated {
+                running: v.to_string(),
+            }
+        }
+        Some(_) => ExtensionHealth::Current,
+    }
+}
+
+/// `version` from the installed extension's `metadata.json` (user folder, then system folder).
+pub fn installed_extension_metadata_version() -> Option<u32> {
+    [
+        extension_user_dir(),
+        Path::new("/usr/share/gnome-shell/extensions").join(EXTENSION_UUID),
+    ]
+    .into_iter()
+    .find_map(|dir| {
+        let text = fs::read_to_string(dir.join("metadata.json")).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+        Some(json.get("version")?.as_u64().unwrap_or(0) as u32)
+    })
+}
+
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -83,14 +180,19 @@ pub fn extension_user_dir() -> PathBuf {
 }
 
 pub fn find_extension_source() -> Option<PathBuf> {
-    let mut candidates = vec![
+    let mut candidates = Vec::new();
+    // A development checkout; release binaries must not carry the build machine's path.
+    #[cfg(debug_assertions)]
+    candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../gnome-extension")
             .join(EXTENSION_UUID),
+    );
+    candidates.extend([
         PathBuf::from("/usr/share/snapshotty/gnome-extension").join(EXTENSION_UUID),
         PathBuf::from("/usr/local/share/snapshotty/gnome-extension").join(EXTENSION_UUID),
         PathBuf::from("/usr/share/gnome-shell/extensions").join(EXTENSION_UUID),
-    ];
+    ]);
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
@@ -524,4 +626,66 @@ pub fn system_conflicts_for(
 /// Opens a file/dir in the default file manager.
 pub fn open_path(path: &Path) {
     let _ = Command::new("xdg-open").arg(path).spawn();
+}
+
+#[cfg(test)]
+mod extension_version_tests {
+    use super::*;
+
+    fn bundled(file: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../gnome-extension")
+            .join(EXTENSION_UUID)
+            .join(file);
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn constants_match_the_bundled_extension() {
+        let metadata: serde_json::Value = serde_json::from_str(&bundled("metadata.json")).unwrap();
+        assert_eq!(
+            metadata["version"].as_u64(),
+            Some(u64::from(BUNDLED_EXTENSION_METADATA_VERSION)),
+            "metadata.json version changed: update BUNDLED_EXTENSION_METADATA_VERSION"
+        );
+        assert!(
+            bundled("extension.js").contains(&format!("return '{BUNDLED_EXTENSION_VERSION}';")),
+            "Ping() changed: update BUNDLED_EXTENSION_VERSION"
+        );
+    }
+
+    #[test]
+    fn versions_compare_numerically() {
+        assert!(version_less_than("1.0.0", "1.1.0"));
+        assert!(version_less_than("1.9", "1.10"));
+        assert!(version_less_than("1.1", "1.1.1"));
+        assert!(!version_less_than("1.1.0", "1.1"));
+        assert!(!version_less_than("2.0.0", "1.9.9"));
+    }
+
+    #[test]
+    fn health_distinguishes_missing_old_and_not_loaded() {
+        use ExtensionHealth::*;
+        assert_eq!(classify_extension(None, None), NotInstalled);
+        assert_eq!(classify_extension(Some(1), Some("1.0.0")), FilesOutdated);
+        assert_eq!(
+            classify_extension(Some(BUNDLED_EXTENSION_METADATA_VERSION), None),
+            NotRunning
+        );
+        assert_eq!(
+            classify_extension(Some(BUNDLED_EXTENSION_METADATA_VERSION), Some("1.0.0")),
+            RunningOutdated {
+                running: "1.0.0".into()
+            }
+        );
+        assert_eq!(
+            classify_extension(
+                Some(BUNDLED_EXTENSION_METADATA_VERSION),
+                Some(BUNDLED_EXTENSION_VERSION)
+            ),
+            Current
+        );
+        assert!(FilesOutdated.needs_attention());
+        assert!(!NotInstalled.needs_attention());
+    }
 }
