@@ -163,6 +163,20 @@ struct TelemetryState {
     clicks: Vec<RecordedClick>,
 }
 
+/// What the FFmpeg recorder needs to start another segment after a pause.
+///
+/// ffmpeg's x11grab stamps frames with the wall clock, so freezing the process (SIGSTOP) leaves the
+/// paused time in the video as a frozen frame. Instead a pause ends the current segment and a
+/// resume starts the next one; the segments are joined when the recording stops.
+struct FfmpegSegments {
+    req: StartRecordingRequest,
+    desktop_bounds: Rect,
+    sys_source: Option<String>,
+    mic_source: Option<String>,
+    /// Files in recording order; the first is the session's `capture.<ext>`.
+    files: Vec<PathBuf>,
+}
+
 struct ActiveSession {
     id: String,
     req: StartRecordingRequest,
@@ -173,6 +187,7 @@ struct ActiveSession {
     /// The raw file is a fragmented MP4/MOV (playable after a crash) that has to be remuxed into a
     /// normal file with the index up front when the recording ends.
     fragmented: bool,
+    ffmpeg: Option<FfmpegSegments>,
     backend: Option<CaptureBackendHandle>,
     stop_flag: Arc<AtomicBool>,
     telemetry: Arc<Mutex<TelemetryState>>,
@@ -324,6 +339,14 @@ impl ScreenRecordingManager {
             backend,
             CaptureBackendHandle::GStreamer { .. } | CaptureBackendHandle::FfmpegProcess { .. }
         );
+        let ffmpeg =
+            matches!(backend, CaptureBackendHandle::FfmpegProcess { .. }).then(|| FfmpegSegments {
+                req: req.clone(),
+                desktop_bounds,
+                sys_source: sys_source.clone(),
+                mic_source: mic_source.clone(),
+                files: vec![raw_video_path.clone()],
+            });
         let stop_flag = Arc::new(AtomicBool::new(false));
         let telemetry = Arc::new(Mutex::new(TelemetryState {
             mouse_samples: Vec::with_capacity(512),
@@ -460,6 +483,7 @@ impl ScreenRecordingManager {
             staging_dir,
             raw_video_path,
             fragmented,
+            ffmpeg,
             backend: Some(backend),
             stop_flag,
             telemetry,
@@ -489,9 +513,10 @@ impl ScreenRecordingManager {
             Some(CaptureBackendHandle::GStreamer { pipeline, .. }) => {
                 let _ = pipeline.set_state(gst::State::Paused);
             }
-            Some(CaptureBackendHandle::FfmpegProcess { child }) => unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGSTOP);
-            },
+            Some(CaptureBackendHandle::FfmpegProcess { child }) => {
+                // End the segment cleanly; resume starts the next one.
+                interrupt_and_wait(child, Duration::from_secs(5));
+            }
             None => {}
         }
         s.timeline.pause(Instant::now());
@@ -518,9 +543,21 @@ impl ScreenRecordingManager {
             Some(CaptureBackendHandle::GStreamer { pipeline, .. }) => {
                 let _ = pipeline.set_state(gst::State::Playing);
             }
-            Some(CaptureBackendHandle::FfmpegProcess { child }) => unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGCONT);
-            },
+            Some(CaptureBackendHandle::FfmpegProcess { child }) => {
+                let seg = s
+                    .ffmpeg
+                    .as_mut()
+                    .ok_or_else(|| anyhow!("The FFmpeg recorder lost its segment state"))?;
+                let next = next_segment_path(&s.staging_dir, &s.raw_video_path, seg.files.len());
+                *child = spawn_ffmpeg_recorder(
+                    &next,
+                    &seg.req,
+                    seg.desktop_bounds,
+                    seg.sys_source.as_deref(),
+                    seg.mic_source.as_deref(),
+                )?;
+                seg.files.push(next);
+            }
             None => {}
         }
         s.timeline.resume(Instant::now());
@@ -581,11 +618,6 @@ impl ScreenRecordingManager {
         };
 
         if self.ctx.is_recording_paused.load(Ordering::SeqCst) {
-            if let Some(CaptureBackendHandle::FfmpegProcess { child }) = &active.backend {
-                unsafe {
-                    libc::kill(child.id() as libc::pid_t, libc::SIGCONT);
-                }
-            }
             active.timeline.resume(Instant::now());
         }
 
@@ -600,6 +632,15 @@ impl ScreenRecordingManager {
         }
         backend_res
             .with_context(|| format!("The recorder could not finish the file. {}", kept()))?;
+
+        // A recording that was paused on the FFmpeg backend is several segment files: join them.
+        if let Some(seg) = &active.ffmpeg
+            && seg.files.len() > 1
+        {
+            join_paused_segments(&seg.files, &active.raw_video_path)
+                .with_context(|| format!("Could not join the recording's parts. {}", kept()))?;
+            active.fragmented = false;
+        }
 
         self.display.hide_recording_mask();
         self.ctx.is_recording.store(false, Ordering::SeqCst);
@@ -900,13 +941,6 @@ impl ScreenRecordingManager {
             guard.take()
         };
         if let Some(ref mut a) = active {
-            if self.ctx.is_recording_paused.load(Ordering::SeqCst)
-                && let Some(CaptureBackendHandle::FfmpegProcess { child }) = &a.backend
-            {
-                unsafe {
-                    libc::kill(child.id() as libc::pid_t, libc::SIGCONT);
-                }
-            }
             a.stop_flag.store(true, Ordering::SeqCst);
             let _ = self.finish_backend(a.backend.take(), true);
             for handle in a.worker_handles.drain(..) {
@@ -969,23 +1003,7 @@ impl ScreenRecordingManager {
                 let _ = pipeline.set_state(gst::State::Null);
             }
             Some(CaptureBackendHandle::FfmpegProcess { mut child }) => {
-                unsafe {
-                    libc::kill(child.id() as libc::pid_t, libc::SIGINT);
-                }
-                let start = Instant::now();
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => break,
-                        Ok(None) if start.elapsed() < Duration::from_secs(5) => {
-                            std::thread::sleep(Duration::from_millis(25));
-                        }
-                        _ => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break;
-                        }
-                    }
-                }
+                interrupt_and_wait(&mut child, Duration::from_secs(5));
             }
             None => {}
         }
@@ -1303,6 +1321,51 @@ fn spawn_ffmpeg_recorder(
     Ok(child)
 }
 
+/// Asks ffmpeg to finish (SIGINT writes the file's trailer) and waits for it, killing it after
+/// `timeout`. Does nothing for a process that already exited, so a stale pid is never signalled.
+fn interrupt_and_wait(child: &mut Child, timeout: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    unsafe {
+        libc::kill(child.id() as libc::pid_t, libc::SIGINT);
+    }
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+}
+
+/// Path of the `index`th (0-based) segment of a paused recording: `capture.mp4`,
+/// `capture (part 2).mp4`, … in the staging folder.
+fn next_segment_path(staging_dir: &Path, first: &Path, index: usize) -> PathBuf {
+    let ext = first.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    gnome_screencast::with_extension(
+        &gnome_screencast::segment_template(&staging_dir.join("capture"), index),
+        ext,
+    )
+}
+
+/// Joins the segments of a paused recording into `out` (the recording's `capture.<ext>`).
+fn join_paused_segments(segments: &[PathBuf], out: &Path) -> Result<()> {
+    let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let joined = out.with_file_name(format!("capture-joined.{ext}"));
+    // join_and_finalize concatenates without re-encoding, writes the index up front and removes
+    // the segments once the joined file exists.
+    gnome_screencast::join_and_finalize(segments, &[], &joined)?;
+    fs::rename(&joined, out).context("could not put the joined recording in place")
+}
+
 fn spawn_parec_meter(device: &str, stop: &AtomicBool, rms_bits: &AtomicU32) {
     let Ok(mut child) = Command::new("parec")
         .args([
@@ -1415,6 +1478,73 @@ mod tests {
             (active - 5.0).abs() < 0.001,
             "expected 5s active, got {active}"
         );
+    }
+
+    fn x11_request() -> StartRecordingRequest {
+        StartRecordingRequest {
+            rect: Rect::new(0.0, 0.0, 320.0, 200.0),
+            display_id: None,
+            window: None,
+            matched_candidates: None,
+            format: VideoFormat::Mp4,
+            quality: VideoQuality::Low,
+            fps: 15,
+            convert_to_gif: false,
+            show_cursor: false,
+            system_audio: false,
+            microphone: false,
+            record_camera: false,
+            output_override: None,
+            is_cli_session: false,
+        }
+    }
+
+    /// The paused time must not end up in the video: that was the whole point of segmenting the
+    /// FFmpeg recorder instead of freezing it with SIGSTOP (x11grab stamps frames with the wall
+    /// clock, so a frozen ffmpeg leaves a frozen frame as long as the pause).
+    #[test]
+    fn paused_ffmpeg_recording_has_no_gap_and_joins_in_order() {
+        // x11grab needs an X server (XWayland is enough); skip where there is none.
+        let Some(display) = std::env::var_os("DISPLAY") else {
+            return;
+        };
+        let probe = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "x11grab", "-i"])
+            .arg(format!("{}+0,0", display.to_string_lossy()))
+            .args(["-frames:v", "1", "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .status();
+        if !probe.is_ok_and(|s| s.success()) {
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("capture.mp4");
+        let req = x11_request();
+        let bounds = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+        let mut child = spawn_ffmpeg_recorder(&raw, &req, bounds, None, None).unwrap();
+        std::thread::sleep(Duration::from_millis(1800));
+        interrupt_and_wait(&mut child, Duration::from_secs(5));
+        // Interrupting an ffmpeg that already ended must be harmless (its pid may be reused).
+        interrupt_and_wait(&mut child, Duration::from_secs(5));
+
+        std::thread::sleep(Duration::from_secs(3)); // the paused time
+
+        let second = next_segment_path(dir.path(), &raw, 1);
+        assert!(second.to_string_lossy().ends_with("capture (part 2).mp4"));
+        let mut child = spawn_ffmpeg_recorder(&second, &req, bounds, None, None).unwrap();
+        std::thread::sleep(Duration::from_millis(1800));
+        interrupt_and_wait(&mut child, Duration::from_secs(5));
+
+        join_paused_segments(&[raw.clone(), second.clone()], &raw).unwrap();
+        let info = snapshotty_video::MediaProbeInfo::probe(&raw).unwrap();
+        assert!(
+            (2.4..=4.6).contains(&info.duration_seconds),
+            "two ~1.8 s segments around a 3 s pause came out {} s long",
+            info.duration_seconds
+        );
+        assert!(!second.exists(), "joined segments are removed");
     }
 
     #[test]

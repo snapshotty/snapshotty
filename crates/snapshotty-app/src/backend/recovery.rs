@@ -46,7 +46,12 @@ impl StrandedRecording {
                 .and_then(|e| e.to_str())
                 .filter(|e| e.eq_ignore_ascii_case("mov"))
                 .map_or("mp4", |_| "mov"),
-            StrandedFootage::Segments { .. } => "mp4",
+            StrandedFootage::Segments { video, .. } => video
+                .first()
+                .and_then(|p| p.extension())
+                .and_then(|e| e.to_str())
+                .filter(|e| e.eq_ignore_ascii_case("mov"))
+                .map_or("mp4", |_| "mov"),
         }
     }
 
@@ -108,20 +113,42 @@ fn classify(dir: &Path, files: &[PathBuf]) -> Option<StrandedRecording> {
         .and_then(|m| m.modified())
         .unwrap_or(SystemTime::UNIX_EPOCH);
 
-    // GStreamer / FFmpeg recorders: one fragmented capture file.
-    let single = files.iter().find(|p| {
-        p.file_stem().and_then(|s| s.to_str()) == Some("capture")
-            && p.extension()
+    // GStreamer / FFmpeg recorders: one fragmented capture file, or several when the FFmpeg
+    // recorder was paused (`capture.mp4`, `capture (part 2).mp4`, …).
+    let captures: Vec<PathBuf> = ordered_segments(files, "capture")
+        .into_iter()
+        .filter(|p| {
+            p.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov"))
-    });
-    if let Some(path) = single {
+        })
+        .collect();
+    if let [path] = captures.as_slice() {
         let duration = probe_duration(path)?;
         return (duration >= MIN_RECOVERABLE_SECONDS).then(|| StrandedRecording {
             dir: dir.to_path_buf(),
             footage: StrandedFootage::Single(path.clone()),
             duration_seconds: duration,
             modified,
+        });
+    }
+    if captures.len() > 1 {
+        let probed: Vec<(PathBuf, f64)> = captures
+            .into_iter()
+            .filter_map(|p| probe_duration(&p).map(|d| (p, d)))
+            .filter(|(_, d)| *d > 0.0)
+            .collect();
+        let duration: f64 = probed.iter().map(|(_, d)| d).sum();
+        return (!probed.is_empty() && duration >= MIN_RECOVERABLE_SECONDS).then(|| {
+            StrandedRecording {
+                dir: dir.to_path_buf(),
+                footage: StrandedFootage::Segments {
+                    video: probed.into_iter().map(|(p, _)| p).collect(),
+                    audio: Vec::new(),
+                },
+                duration_seconds: duration,
+                modified,
+            }
         });
     }
 
@@ -498,6 +525,45 @@ mod tests {
             "inputs stay until saved"
         );
         assert!(!staging.join("recovery-work").exists());
+    }
+
+    #[test]
+    fn a_paused_recording_that_never_finished_is_offered_as_one_recording() {
+        if !have_ffmpeg() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path().join("RecordingProcessing/paused");
+        fs::create_dir_all(&staging).unwrap();
+        for name in ["capture.mp4", "capture (part 2).mp4", "capture-joined.mp4"] {
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=320x180:rate=30:duration=1.0",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                ])
+                .arg(staging.join(name))
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let found = scan(&root.path().join("RecordingProcessing"), None);
+        assert_eq!(found.recoverable.len(), 1);
+        match &found.recoverable[0].footage {
+            StrandedFootage::Segments { video, .. } => {
+                assert_eq!(video.len(), 2, "capture-joined.mp4 is not a segment");
+            }
+            other => panic!("expected segments, got {other:?}"),
+        }
+        assert!(found.recoverable[0].duration_seconds >= 1.8);
     }
 
     #[test]

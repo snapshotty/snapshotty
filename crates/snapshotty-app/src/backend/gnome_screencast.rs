@@ -273,7 +273,9 @@ pub fn join_and_finalize(
         ]);
     }
     if joined_audio.is_some() {
-        cmd.args(["-c:a", "aac", "-b:a", "160k", "-shortest"]);
+        // `apad` keeps a short audio track from cutting the end off the video: the audio is padded
+        // with silence and `-shortest` then ends the file with the video.
+        cmd.args(["-af", "apad", "-c:a", "aac", "-b:a", "160k", "-shortest"]);
     }
     if out_ext == "mp4" {
         cmd.args(["-movflags", "+faststart"]);
@@ -813,6 +815,60 @@ mod tests {
         );
         let list = concat_list(&[PathBuf::from("/tmp/it's.mp4"), PathBuf::from("/tmp/b.mp4")]);
         assert_eq!(list, "file '/tmp/it'\\''s.mp4'\nfile '/tmp/b.mp4'\n");
+    }
+
+    /// Audio that stops early (its recorder died or stopped first) must not cut the end off the
+    /// video: the result keeps the video's length.
+    #[test]
+    fn short_audio_does_not_truncate_the_video() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let run = |args: &[&str], out: &Path| {
+            let status = Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-y"])
+                .args(args)
+                .arg(out)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        let video = dir.path().join("gnome-area.mp4");
+        let audio = dir.path().join("gnome-audio.m4a");
+        run(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x180:rate=30:duration=3",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+            ],
+            &video,
+        );
+        run(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+            ],
+            &audio,
+        );
+
+        let out = dir.path().join("final.mp4");
+        join_and_finalize(&[video], &[audio], &out).unwrap();
+        let info = snapshotty_video::MediaProbeInfo::probe(&out).unwrap();
+        assert!(
+            info.duration_seconds >= 2.8,
+            "video of 3 s came out {} s long",
+            info.duration_seconds
+        );
     }
 
     #[test]
