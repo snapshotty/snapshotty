@@ -1467,7 +1467,7 @@ impl OpenAiEndpoint {
         body: &serde_json::Value,
         timeout_secs: u64,
     ) -> MediaResult<String> {
-        let agent = ureq::AgentBuilder::new()
+        let agent = snapshotty_core::http::agent_builder()
             .timeout_read(Duration::from_secs(timeout_secs))
             .timeout_write(Duration::from_secs(timeout_secs))
             .timeout_connect(Duration::from_secs(15))

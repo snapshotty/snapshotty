@@ -2802,7 +2802,7 @@ impl AutomationRecipeCodec {
             return Err(AutomationRecipeError::InsecureUrl);
         }
 
-        let agent = ureq::AgentBuilder::new()
+        let agent = snapshotty_core::http::agent_builder()
             .timeout(Duration::from_secs(20))
             .build();
         let response = agent

@@ -3531,11 +3531,13 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "native-tls",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "ureq",
  "uuid",
  "zip",
 ]

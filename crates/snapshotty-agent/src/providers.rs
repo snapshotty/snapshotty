@@ -411,7 +411,7 @@ fn post_json_http(
     body: &serde_json::Value,
     timeout: Duration,
 ) -> Result<serde_json::Value, HttpCompletionError> {
-    let agent = ureq::AgentBuilder::new()
+    let agent = snapshotty_core::http::agent_builder()
         .timeout(timeout.max(Duration::from_secs(1)))
         .build();
     let payload_str = serde_json::to_string(body).map_err(|e| HttpCompletionError {
@@ -1393,7 +1393,7 @@ impl LocalOllamaProvider {
     ) -> Result<Vec<String>, AgentProviderError> {
         let origin = Self::validate_loopback_only(&self.base_url)?;
         let tags_url = format!("{origin}{}", Self::TAGS_PATH);
-        let agent = ureq::AgentBuilder::new()
+        let agent = snapshotty_core::http::agent_builder()
             .timeout(timeout.max(Duration::from_millis(200)))
             .build();
         let resp = match agent.get(&tags_url).call() {

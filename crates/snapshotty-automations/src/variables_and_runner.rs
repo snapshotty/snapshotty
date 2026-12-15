@@ -1789,7 +1789,9 @@ pub trait AutomationRunEnvironment: Send + Sync {
         &self,
         request: &AutomationHttpRequest,
     ) -> Result<AutomationHttpResponse, AutomationStepError> {
-        let agent = ureq::AgentBuilder::new().timeout(request.timeout).build();
+        let agent = snapshotty_core::http::agent_builder()
+            .timeout(request.timeout)
+            .build();
         let mut req = agent.request(&request.method, &request.url);
         for (k, v) in &request.headers {
             req = req.set(k, v);

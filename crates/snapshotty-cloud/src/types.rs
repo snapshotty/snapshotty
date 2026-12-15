@@ -697,7 +697,7 @@ impl HttpResponse {
 }
 
 pub(crate) fn build_ureq_agent(timeout_secs: u64, redirects: u32) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    snapshotty_core::http::agent_builder()
         .timeout(std::time::Duration::from_secs(timeout_secs.max(1)))
         .redirects(redirects)
         .build()

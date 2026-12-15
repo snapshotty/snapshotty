@@ -2,6 +2,7 @@ pub mod color;
 pub mod design_tokens;
 pub mod diagnostics;
 pub mod geometry;
+pub mod http;
 pub mod i18n;
 pub mod naming;
 pub mod paths;
