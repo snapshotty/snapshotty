@@ -51,7 +51,7 @@ tokio = { version = "1.43", features = ["full"] }
 rayon = "1.10"
 dirs = "6.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
-gif = "0.13"
+gif = "0.14"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.32", features = ["modern_sqlite"] }
 ureq = { version = "2.10", default-features = false, features = ["native-tls", "json", "charset"] }
