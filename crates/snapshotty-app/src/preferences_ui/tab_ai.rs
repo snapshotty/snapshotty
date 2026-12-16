@@ -19,6 +19,38 @@ pub fn ai(env: &TabEnv) -> gtk4::Box {
         |p| p.ocr_translate.ocr_success_notification,
         |p, v| p.ocr_translate.ocr_success_notification = v,
     );
+    k.switch_row(
+        &ocr_card,
+        "Offer to open links found in the text",
+        Some("After OCR, ask whether to open the first web link that was recognized"),
+        |p| p.ocr_translate.ocr_link_detection,
+        |p, v| p.ocr_translate.ocr_link_detection = v,
+    );
+    k.dropdown_row(
+        &ocr_card,
+        "Language of the text",
+        Some("Which installed Tesseract language pack reads the capture; English when unset"),
+        OCR_LANGUAGES
+            .iter()
+            .enumerate()
+            .map(|(i, (_, label))| (i, (*label).to_string()))
+            .collect(),
+        |p| {
+            OCR_LANGUAGES
+                .iter()
+                .position(|(code, _)| {
+                    *code == p.ocr_translate.ocr_language.as_deref().unwrap_or("")
+                })
+                .unwrap_or(0)
+        },
+        |p, i| {
+            p.ocr_translate.ocr_language = OCR_LANGUAGES
+                .get(i)
+                .map(|(code, _)| *code)
+                .filter(|code| !code.is_empty())
+                .map(str::to_string);
+        },
+    );
     k.entry_row(
         &ocr_card,
         "OCR Engine / Model ID",
@@ -177,3 +209,26 @@ pub fn ai(env: &TabEnv) -> gtk4::Box {
 
     page
 }
+
+/// Languages the OCR setting offers (code understood by the media crate, label).
+const OCR_LANGUAGES: [(&str, &str); 19] = [
+    ("", "English (default)"),
+    ("ja", "Japanese"),
+    ("zh-Hans", "Chinese (Simplified)"),
+    ("zh-Hant", "Chinese (Traditional)"),
+    ("ko", "Korean"),
+    ("vi", "Vietnamese"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("tr", "Turkish"),
+    ("ar", "Arabic"),
+    ("hi", "Hindi"),
+    ("th", "Thai"),
+];

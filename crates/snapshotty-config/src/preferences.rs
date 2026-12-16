@@ -1714,6 +1714,8 @@ impl Default for CapturePreferences {
 pub struct OcrTranslatePreferences {
     pub ocr_success_notification: bool,
     pub ocr_link_detection: bool,
+    /// Language of the text to recognize (`ja`, `zh-Hans`, …). `None` reads English.
+    pub ocr_language: Option<String>,
     pub ocr_selected_model: String,
     pub ocr_custom_models: Vec<CustomOcrModel>,
     pub translate_target_language: Option<String>,
@@ -1725,6 +1727,7 @@ impl Default for OcrTranslatePreferences {
         Self {
             ocr_success_notification: true,
             ocr_link_detection: true,
+            ocr_language: None,
             ocr_selected_model: "builtin".to_string(),
             ocr_custom_models: Vec::new(),
             translate_target_language: None,

@@ -939,6 +939,36 @@ impl AutomationPickerHud {
 // OCR + QR + Translation & Object Cutout Pipelines
 // =============================================================================================
 
+/// Asks whether to open the first link found in recognized text ("Detect links" in Settings). The
+/// other links, if any, are listed so they can be copied from the text on the clipboard.
+fn offer_links(links: &[String]) {
+    let Some(first) = links.first().cloned() else {
+        return;
+    };
+    let others = if links.len() > 1 {
+        format!("\n\nAlso found:\n{}", links[1..].join("\n"))
+    } else {
+        String::new()
+    };
+    let dialog = gtk4::AlertDialog::builder()
+        .modal(false)
+        .message("Open the link in the text?")
+        .detail(format!("{first}{others}"))
+        .buttons(["Not Now", "Open Link"])
+        .cancel_button(0)
+        .default_button(0)
+        .build();
+    dialog.choose(
+        gtk4::Window::NONE,
+        gtk4::gio::Cancellable::NONE,
+        move |choice| {
+            if matches!(choice, Ok(1)) {
+                crate::state::AppContext::open_url(&first);
+            }
+        },
+    );
+}
+
 /// Splits an OCR result into the recognized text and an error to show. An image without text is not
 /// an error; every other failure (engine missing, endpoint unauthorized, timeout) is.
 fn ocr_text_or_error(
@@ -972,7 +1002,7 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
             );
             let (res, ocr_error) = ocr_text_or_error(OcrService::recognize_with_content_type(
                 &dyn_img,
-                None,
+                prefs.ocr_translate.ocr_language.as_deref(),
                 OcrContentType::InterfaceText,
                 &provider,
                 false,
@@ -1036,6 +1066,12 @@ pub fn run_ocr(coord: &Rc<OverlayCoordinator>, img: RgbaImage, translate: bool) 
                 return;
             }
             let _ = SystemClipboard::copy_text(&display_text);
+            if coord_c.ctx.prefs().ocr_translate.ocr_link_detection {
+                offer_links(&snapshotty_media::OcrLinkDetector::detect_web_links(
+                    &recognized,
+                    3,
+                ));
+            }
             if coord_c.ctx.prefs().ocr_translate.ocr_success_notification {
                 coord_c.show_toast(
                     if translated.is_some() {

@@ -2072,3 +2072,55 @@ fn meaningful_character_count(text: &str) -> usize {
 fn cjk_character_count(text: &str) -> usize {
     text.chars().filter(|c| is_cjk_char(*c)).count()
 }
+
+#[cfg(test)]
+mod language_choice_tests {
+    use super::*;
+
+    fn all_packs() -> Vec<String> {
+        [
+            "eng", "jpn", "chi_sim", "chi_tra", "kor", "vie", "spa", "fra", "deu", "ita", "por",
+            "nld", "pol", "rus", "ukr", "tur", "ara", "hin", "tha",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    }
+
+    /// Every language the Settings list offers reaches its own pack, not English.
+    #[test]
+    fn each_offered_language_selects_its_pack() {
+        let expected = [
+            ("ja", "jpn"),
+            ("zh-Hans", "chi_sim"),
+            ("zh-Hant", "chi_tra"),
+            ("ko", "kor"),
+            ("vi", "vie"),
+            ("es", "spa"),
+            ("fr", "fra"),
+            ("de", "deu"),
+            ("it", "ita"),
+            ("pt", "por"),
+            ("nl", "nld"),
+            ("pl", "pol"),
+            ("ru", "rus"),
+            ("uk", "ukr"),
+            ("tr", "tur"),
+            ("ar", "ara"),
+            ("hi", "hin"),
+            ("th", "tha"),
+        ];
+        for (code, pack) in expected {
+            let normalized = normalize_language_identifier(Some(code));
+            let chosen = resolve_tesseract_lang(normalized.as_deref(), &all_packs());
+            assert!(chosen.starts_with(pack), "{code} -> {chosen}");
+        }
+        assert_eq!(resolve_tesseract_lang(None, &all_packs()), "eng");
+    }
+
+    #[test]
+    fn a_missing_pack_falls_back_to_english() {
+        let only_english = vec!["eng".to_string()];
+        assert_eq!(resolve_tesseract_lang(Some("ja"), &only_english), "eng");
+    }
+}
