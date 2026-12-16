@@ -3628,6 +3628,7 @@ dependencies = [
  "image",
  "pango",
  "pangocairo",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

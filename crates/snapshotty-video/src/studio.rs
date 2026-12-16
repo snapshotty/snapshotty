@@ -7,6 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use image::{Rgba, RgbaImage};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use snapshotty_annotate::background::{
     cairo_rounded_rect_path, cairo_surface_to_rgba, rgba_to_cairo_surface,
@@ -425,66 +426,72 @@ impl MotionBlurEngine {
         let n = plan.taps.len();
         let max_idx = (n - 1) as f32;
 
-        for oy in 0..out_h {
-            let gy = oy as f32 + 0.5;
-            let uv_out_y = gy / out_hf;
-            for ox in 0..out_w {
-                let gx = ox as f32 + 0.5;
-                let uv_out_x = gx / out_wf;
+        // Rows are independent: render them in parallel (the multi-tap blur is the slowest step of
+        // an export). Each pixel is computed exactly as in the sequential version.
+        out_raw
+            .par_chunks_mut((out_w * 4) as usize)
+            .enumerate()
+            .for_each(|(oy, row)| {
+                let oy = oy as u32;
+                let gy = oy as f32 + 0.5;
+                let uv_out_y = gy / out_hf;
+                for ox in 0..out_w {
+                    let gx = ox as f32 + 0.5;
+                    let uv_out_x = gx / out_wf;
 
-                // Jimenez interleaved gradient noise to decorrelate tap banding
-                let ign = if n > 2 {
-                    let dot = gx * 0.067_110_56 + gy * 0.005_837_15;
-                    (52.982_918 * dot.fract()).fract() - 0.5
-                } else {
-                    0.0
-                };
+                    // Jimenez interleaved gradient noise to decorrelate tap banding
+                    let ign = if n > 2 {
+                        let dot = gx * 0.067_110_56 + gy * 0.005_837_15;
+                        (52.982_918 * dot.fract()).fract() - 0.5
+                    } else {
+                        0.0
+                    };
 
-                let mut ar = 0.0f32;
-                let mut ag = 0.0f32;
-                let mut ab = 0.0f32;
-                let mut aa = 0.0f32;
-                let mut w_sum = 0.0f32;
+                    let mut ar = 0.0f32;
+                    let mut ag = 0.0f32;
+                    let mut ab = 0.0f32;
+                    let mut aa = 0.0f32;
+                    let mut w_sum = 0.0f32;
 
-                for i in 0..n {
-                    let f = ((i as f32) + ign).clamp(0.0, max_idx);
-                    let i0 = (f.floor() as usize).min(n - 1);
-                    let i1 = (i0 + 1).min(n - 1);
-                    let frac = f - (i0 as f32);
+                    for i in 0..n {
+                        let f = ((i as f32) + ign).clamp(0.0, max_idx);
+                        let i0 = (f.floor() as usize).min(n - 1);
+                        let i1 = (i0 + 1).min(n - 1);
+                        let frac = f - (i0 as f32);
 
-                    let t0 = plan.taps[i0];
-                    let t1 = plan.taps[i1];
-                    let rx = t0.uv_min_x + (t1.uv_min_x - t0.uv_min_x) * frac;
-                    let ry = t0.uv_min_y + (t1.uv_min_y - t0.uv_min_y) * frac;
-                    let rw = t0.uv_span_x + (t1.uv_span_x - t0.uv_span_x) * frac;
-                    let rh = t0.uv_span_y + (t1.uv_span_y - t0.uv_span_y) * frac;
-                    let w = t0.weight + (t1.weight - t0.weight) * frac;
+                        let t0 = plan.taps[i0];
+                        let t1 = plan.taps[i1];
+                        let rx = t0.uv_min_x + (t1.uv_min_x - t0.uv_min_x) * frac;
+                        let ry = t0.uv_min_y + (t1.uv_min_y - t0.uv_min_y) * frac;
+                        let rw = t0.uv_span_x + (t1.uv_span_x - t0.uv_span_x) * frac;
+                        let rh = t0.uv_span_y + (t1.uv_span_y - t0.uv_span_y) * frac;
+                        let w = t0.weight + (t1.weight - t0.weight) * frac;
 
-                    let u_px = (rx + uv_out_x * rw) * src_wf - 0.5;
-                    let v_px = (ry + uv_out_y * rh) * src_hf - 0.5;
+                        let u_px = (rx + uv_out_x * rw) * src_wf - 0.5;
+                        let v_px = (ry + uv_out_y * rh) * src_hf - 0.5;
 
-                    let sample = sample_bilinear_raw(src_raw, src_w, src_h, u_px, v_px);
-                    ar += sample[0] * w;
-                    ag += sample[1] * w;
-                    ab += sample[2] * w;
-                    aa += sample[3] * w;
-                    w_sum += w;
+                        let sample = sample_bilinear_raw(src_raw, src_w, src_h, u_px, v_px);
+                        ar += sample[0] * w;
+                        ag += sample[1] * w;
+                        ab += sample[2] * w;
+                        aa += sample[3] * w;
+                        w_sum += w;
+                    }
+
+                    let dst_idx = (ox * 4) as usize;
+                    let inv_w_sum = 1.0 / w_sum.max(0.0001);
+                    let alpha = (aa * inv_w_sum).clamp(0.0, 1.0);
+                    if alpha > 1e-4 {
+                        row[dst_idx] =
+                            (((ar * inv_w_sum) / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        row[dst_idx + 1] =
+                            (((ag * inv_w_sum) / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        row[dst_idx + 2] =
+                            (((ab * inv_w_sum) / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        row[dst_idx + 3] = (alpha * 255.0).round() as u8;
+                    }
                 }
-
-                let dst_idx = ((oy * out_w + ox) * 4) as usize;
-                let inv_w_sum = 1.0 / w_sum.max(0.0001);
-                let alpha = (aa * inv_w_sum).clamp(0.0, 1.0);
-                if alpha > 1e-4 {
-                    out_raw[dst_idx] =
-                        (((ar * inv_w_sum) / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
-                    out_raw[dst_idx + 1] =
-                        (((ag * inv_w_sum) / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
-                    out_raw[dst_idx + 2] =
-                        (((ab * inv_w_sum) / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
-                    out_raw[dst_idx + 3] = (alpha * 255.0).round() as u8;
-                }
-            }
-        }
+            });
 
         RgbaImage::from_raw(out_w, out_h, out_raw).unwrap_or_else(|| source.clone())
     }

@@ -6,6 +6,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 
 use anyhow::{Context, Result};
 use image::RgbaImage;
+use rayon::prelude::*;
 use snapshotty_annotate::background::{
     BackgroundStyle, CanvasEffects, ImageAlignment, cairo_rounded_rect_path, cairo_surface_to_rgba,
     render_background_and_frame, rgba_to_cairo_surface,
@@ -1291,40 +1292,46 @@ fn crop_and_scale_rgba(src: &RgbaImage, crop: Rect, out_w: u32, out_h: u32) -> R
     let scale_x = crop.width / f64::from(out_w);
     let scale_y = crop.height / f64::from(out_h);
 
-    for oy in 0..out_h {
-        let v = (crop.min_y() + (f64::from(oy) + 0.5) * scale_y - 0.5) as f32;
-        for ox in 0..out_w {
-            let u = (crop.min_x() + (f64::from(ox) + 0.5) * scale_x - 0.5) as f32;
-            let x0 = u.floor() as i32;
-            let y0 = v.floor() as i32;
-            let fx = u - (x0 as f32);
-            let fy = v - (y0 as f32);
+    // Output rows are independent, so they are rendered in parallel (this step dominated the time
+    // of a composited export and used a single core). Every pixel is computed exactly as before.
+    out.par_chunks_mut((out_w * 4) as usize)
+        .enumerate()
+        .for_each(|(oy, row)| {
+            let oy = oy as u32;
+            let v = (crop.min_y() + (f64::from(oy) + 0.5) * scale_y - 0.5) as f32;
+            for ox in 0..out_w {
+                let u = (crop.min_x() + (f64::from(ox) + 0.5) * scale_x - 0.5) as f32;
+                let x0 = u.floor() as i32;
+                let y0 = v.floor() as i32;
+                let fx = u - (x0 as f32);
+                let fy = v - (y0 as f32);
 
-            let get = |x: i32, y: i32| -> [f32; 4] {
-                let cx = x.clamp(0, sw - 1) as usize;
-                let cy = y.clamp(0, sh - 1) as usize;
-                let idx = (cy * (sw as usize) + cx) * 4;
-                [
-                    f32::from(raw[idx]),
-                    f32::from(raw[idx + 1]),
-                    f32::from(raw[idx + 2]),
-                    f32::from(raw[idx + 3]),
-                ]
-            };
+                let get = |x: i32, y: i32| -> [f32; 4] {
+                    let cx = x.clamp(0, sw - 1) as usize;
+                    let cy = y.clamp(0, sh - 1) as usize;
+                    let idx = (cy * (sw as usize) + cx) * 4;
+                    [
+                        f32::from(raw[idx]),
+                        f32::from(raw[idx + 1]),
+                        f32::from(raw[idx + 2]),
+                        f32::from(raw[idx + 3]),
+                    ]
+                };
 
-            let c00 = get(x0, y0);
-            let c10 = get(x0 + 1, y0);
-            let c01 = get(x0, y0 + 1);
-            let c11 = get(x0 + 1, y0 + 1);
+                let c00 = get(x0, y0);
+                let c10 = get(x0 + 1, y0);
+                let c01 = get(x0, y0 + 1);
+                let c11 = get(x0 + 1, y0 + 1);
 
-            let dst_idx = ((oy * out_w + ox) * 4) as usize;
-            for ch in 0..4 {
-                let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
-                let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
-                out[dst_idx + ch] = (top * (1.0 - fy) + bot * fy).clamp(0.0, 255.0).round() as u8;
+                let dst_idx = (ox * 4) as usize;
+                for ch in 0..4 {
+                    let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
+                    let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
+                    row[dst_idx + ch] =
+                        (top * (1.0 - fy) + bot * fy).clamp(0.0, 255.0).round() as u8;
+                }
             }
-        }
-    }
+        });
     RgbaImage::from_raw(out_w, out_h, out).unwrap_or_else(|| RgbaImage::new(out_w, out_h))
 }
 
@@ -1472,3 +1479,101 @@ const _: Option<ImageAlignment> = None;
 const _: Option<TimelineClip> = None;
 #[allow(dead_code)]
 const _: Option<TimelinePlacement> = None;
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use crate::studio::{MotionBlurEngine, ShutterPlan, ShutterTap};
+    use snapshotty_core::Point;
+
+    fn noisy(w: u32, h: u32) -> RgbaImage {
+        let mut seed = 0x1234_5678_u32;
+        RgbaImage::from_fn(w, h, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            image::Rgba([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8, 255])
+        })
+    }
+
+    /// Straightforward single-threaded bilinear crop-and-scale, written independently.
+    fn reference_crop_and_scale(src: &RgbaImage, crop: Rect, out_w: u32, out_h: u32) -> RgbaImage {
+        RgbaImage::from_fn(out_w, out_h, |ox, oy| {
+            let u =
+                (crop.min_x() + (f64::from(ox) + 0.5) * crop.width / f64::from(out_w) - 0.5) as f32;
+            let v = (crop.min_y() + (f64::from(oy) + 0.5) * crop.height / f64::from(out_h) - 0.5)
+                as f32;
+            let (x0, y0) = (u.floor() as i32, v.floor() as i32);
+            let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+            let px = |x: i32, y: i32| {
+                let p = src.get_pixel(
+                    x.clamp(0, src.width() as i32 - 1) as u32,
+                    y.clamp(0, src.height() as i32 - 1) as u32,
+                );
+                [
+                    f32::from(p[0]),
+                    f32::from(p[1]),
+                    f32::from(p[2]),
+                    f32::from(p[3]),
+                ]
+            };
+            let (c00, c10, c01, c11) = (
+                px(x0, y0),
+                px(x0 + 1, y0),
+                px(x0, y0 + 1),
+                px(x0 + 1, y0 + 1),
+            );
+            let mut out = [0u8; 4];
+            for ch in 0..4 {
+                let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
+                let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
+                out[ch] = (top * (1.0 - fy) + bot * fy).clamp(0.0, 255.0).round() as u8;
+            }
+            image::Rgba(out)
+        })
+    }
+
+    #[test]
+    fn parallel_crop_and_scale_matches_the_reference_pixel_for_pixel() {
+        let src = noisy(97, 61);
+        for (crop, w, h) in [
+            (Rect::new(10.0, 5.0, 40.0, 30.0), 80, 60),
+            (Rect::new(0.0, 0.0, 97.0, 61.0), 33, 17),
+            (Rect::new(60.0, 40.0, 37.0, 21.0), 101, 7),
+        ] {
+            assert_eq!(
+                crop_and_scale_rgba(&src, crop, w, h),
+                reference_crop_and_scale(&src, crop, w, h)
+            );
+        }
+    }
+
+    #[test]
+    fn shutter_blur_is_deterministic_across_threads() {
+        let src = noisy(64, 48);
+        let tap = |dx: f32, weight: f32| ShutterTap {
+            uv_min_x: dx,
+            uv_min_y: 0.0,
+            uv_span_x: 1.0,
+            uv_span_y: 1.0,
+            weight,
+        };
+        let plan = ShutterPlan {
+            taps: vec![tap(-0.01, 1.0), tap(0.0, 1.0), tap(0.01, 1.0)],
+            max_corner_travel_px: 5.0,
+            pan_velocity_px: Point::new(5.0, 0.0),
+            pan_angle_radians: 0.0,
+            zoom_delta_ratio: 0.0,
+            zoom_center_normalized: Point::new(0.5, 0.5),
+        };
+        assert!(plan.is_active());
+        let a = MotionBlurEngine::render_zoomed_with_shutter_blur(&src, (64, 48), &plan);
+        let b = MotionBlurEngine::render_zoomed_with_shutter_blur(&src, (64, 48), &plan);
+        assert_eq!(
+            a, b,
+            "rows are rendered in parallel but the result must not depend on it"
+        );
+        assert_eq!((a.width(), a.height()), (64, 48));
+        assert_ne!(a, src, "the blur actually blurred");
+    }
+}
