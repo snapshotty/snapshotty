@@ -894,6 +894,22 @@ pub fn history(env: &TabEnv) -> gtk4::Box {
         |p| p.history.enabled,
         |p, v| p.history.enabled = v,
     );
+    k.dropdown_row(
+        &card,
+        "History panel starts on",
+        Some("Which captures the panel shows when it opens"),
+        opts(&[
+            (None, "All captures"),
+            (
+                Some(snapshotty_config::CaptureHistoryType::Screenshot),
+                "Images",
+            ),
+            (Some(snapshotty_config::CaptureHistoryType::Video), "Videos"),
+            (Some(snapshotty_config::CaptureHistoryType::Gif), "GIFs"),
+        ]),
+        |p| p.history.default_filter,
+        |p, v| p.history.default_filter = v,
+    );
     k.spin_row(
         &card,
         "Retention (days)",

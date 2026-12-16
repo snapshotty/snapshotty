@@ -1304,6 +1304,54 @@ mod tests {
         SnapshottyPaths::from_roots(root.join("config"), root.join("data"), root.join("state"))
     }
 
+    /// The history panel used to look only at the newest 240 captures, so an older capture could
+    /// not be found by name. Search covers every record.
+    #[test]
+    fn search_finds_captures_older_than_the_newest_few_hundred() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let store =
+            CaptureHistoryStore::new(DatabaseManager::open(&paths.database_path()).unwrap());
+        let now = Utc::now();
+        for i in 0..400 {
+            let name = if i == 0 {
+                "needle_old.png".to_string()
+            } else {
+                format!("shot_{i}.png")
+            };
+            let stamp = now - Duration::minutes(i64::from(400 - i));
+            store
+                .add(&CaptureHistoryRecord {
+                    id: Uuid::new_v4(),
+                    file_path: dir.path().join(&name),
+                    file_name: name,
+                    capture_type: CaptureHistoryType::Screenshot,
+                    width: None,
+                    height: None,
+                    duration_seconds: None,
+                    file_size: 1,
+                    created_at: stamp,
+                    updated_at: stamp,
+                    thumbnail_path: None,
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .recent(240)
+                .unwrap()
+                .iter()
+                .filter(|r| r.file_name == "needle_old.png")
+                .count(),
+            0
+        );
+        let found = store
+            .search("NEEDLE", None, HistoryTimeFilter::All)
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file_name, "needle_old.png");
+    }
+
     #[test]
     fn history_search_type_and_time_filters_and_file_change() {
         let dir = tempfile::tempdir().unwrap();

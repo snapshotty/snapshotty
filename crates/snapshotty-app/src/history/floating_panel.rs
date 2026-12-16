@@ -12,6 +12,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use snapshotty_db::{CaptureHistoryRecord, CaptureHistoryType};
 use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,8 +39,18 @@ pub struct HistoryFloatingPanel {
     query: RefCell<String>,
     flow: gtk4::FlowBox,
     count_label: gtk4::Label,
+    /// Bumped by every refresh so a thumbnail that finishes after its card was replaced is dropped.
+    generation: Cell<u64>,
+    /// Decoded thumbnails by file, so scrolling back or searching again costs nothing.
+    thumb_cache: RefCell<std::collections::HashMap<PathBuf, gdk::Texture>>,
+    search_pending: RefCell<Option<glib::SourceId>>,
     self_weak: RefCell<Option<std::rc::Weak<Self>>>,
 }
+
+/// Cards built per refresh; the search itself covers the whole history.
+const MAX_CARDS: usize = 300;
+const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+const THUMB_CACHE_LIMIT: usize = 600;
 
 impl HistoryFloatingPanel {
     pub fn new(
@@ -75,6 +86,20 @@ impl HistoryFloatingPanel {
         vid_btn.set_group(Some(&all_btn));
         let gif_btn = gtk4::ToggleButton::with_label("GIFs");
         gif_btn.set_group(Some(&all_btn));
+
+        // "Start on" in Settings -> History.
+        let initial_filter = match ctx.prefs().history.default_filter {
+            Some(snapshotty_config::CaptureHistoryType::Screenshot) => TypeFilter::Screenshot,
+            Some(snapshotty_config::CaptureHistoryType::Video) => TypeFilter::Video,
+            Some(snapshotty_config::CaptureHistoryType::Gif) => TypeFilter::Gif,
+            None => TypeFilter::All,
+        };
+        match initial_filter {
+            TypeFilter::All => {}
+            TypeFilter::Screenshot => img_btn.set_active(true),
+            TypeFilter::Video => vid_btn.set_active(true),
+            TypeFilter::Gif => gif_btn.set_active(true),
+        }
 
         let mode_btn = pill_button("Compact", false);
         let clear_btn = pill_button("Clear", false);
@@ -113,10 +138,13 @@ impl HistoryFloatingPanel {
             pin_manager,
             window: win.clone(),
             view_mode: Cell::new(HistoryViewMode::Expanded),
-            filter: Cell::new(TypeFilter::All),
+            filter: Cell::new(initial_filter),
             query: RefCell::new(String::new()),
             flow,
             count_label,
+            generation: Cell::new(0),
+            thumb_cache: RefCell::new(std::collections::HashMap::new()),
+            search_pending: RefCell::new(None),
             self_weak: RefCell::new(None),
         });
         *panel.self_weak.borrow_mut() = Some(Rc::downgrade(&panel));
@@ -125,7 +153,16 @@ impl HistoryFloatingPanel {
             let p = panel.clone();
             search.connect_search_changed(move |entry| {
                 *p.query.borrow_mut() = entry.text().to_string();
-                p.refresh();
+                // Rebuilding the cards on every keystroke makes typing stutter; wait for a pause.
+                if let Some(id) = p.search_pending.borrow_mut().take() {
+                    id.remove();
+                }
+                let p2 = p.clone();
+                let id = glib::timeout_add_local_once(SEARCH_DEBOUNCE, move || {
+                    p2.search_pending.borrow_mut().take();
+                    p2.refresh();
+                });
+                *p.search_pending.borrow_mut() = Some(id);
             });
         }
         for (btn, filter) in [
@@ -227,27 +264,89 @@ impl HistoryFloatingPanel {
             self.flow.remove(&child);
         }
 
-        let query = self.query.borrow().trim().to_ascii_lowercase();
-        let records = self.ctx.history_store.recent(240).unwrap_or_default();
-        let filtered: Vec<CaptureHistoryRecord> = records
-            .into_iter()
-            .filter(|r| match self.filter.get() {
-                TypeFilter::All => true,
-                TypeFilter::Screenshot => r.capture_type == CaptureHistoryType::Screenshot,
-                TypeFilter::Video => r.capture_type == CaptureHistoryType::Video,
-                TypeFilter::Gif => r.capture_type == CaptureHistoryType::Gif,
-            })
-            .filter(|r| query.is_empty() || r.file_name.to_ascii_lowercase().contains(&query))
-            .collect();
+        self.generation.set(self.generation.get() + 1);
+        let query = self.query.borrow().trim().to_string();
+        let type_filter = match self.filter.get() {
+            TypeFilter::All => None,
+            TypeFilter::Screenshot => Some(CaptureHistoryType::Screenshot),
+            TypeFilter::Video => Some(CaptureHistoryType::Video),
+            TypeFilter::Gif => Some(CaptureHistoryType::Gif),
+        };
+        // The search covers the whole history, newest first; only the cards are capped.
+        let mut matches = self
+            .ctx
+            .history_store
+            .search(&query, type_filter, snapshotty_db::HistoryTimeFilter::All)
+            .unwrap_or_default();
+        matches.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        let total = matches.len();
+        let filtered: Vec<CaptureHistoryRecord> = matches.into_iter().take(MAX_CARDS).collect();
 
-        self.count_label
-            .set_text(&format!("{} capture(s)", filtered.len()));
+        self.count_label.set_text(&if total > filtered.len() {
+            format!("Showing the newest {} of {total} captures", filtered.len())
+        } else {
+            format!("{total} capture(s)")
+        });
 
         let compact = self.view_mode.get() == HistoryViewMode::Compact;
         for rec in filtered {
             let card = self.build_card(rec, compact);
             self.flow.append(&card);
         }
+    }
+
+    /// Fills a card's picture without blocking the window: a cached texture at once, otherwise the
+    /// image is decoded on a worker thread. Screenshots that have no thumbnail yet also get one
+    /// written, so the next open is quick.
+    fn load_thumbnail(&self, picture: &gtk4::Picture, rec: &CaptureHistoryRecord) {
+        let thumb_path = rec.existing_thumbnail_path().map(Path::to_path_buf);
+        let source = match thumb_path {
+            Some(p) => p,
+            None if rec.capture_type == CaptureHistoryType::Screenshot && rec.file_exists() => {
+                rec.file_path.clone()
+            }
+            None => return,
+        };
+        if let Some(tex) = self.thumb_cache.borrow().get(&source) {
+            picture.set_paintable(Some(tex));
+            return;
+        }
+        let generate_for = (rec.existing_thumbnail_path().is_none()).then_some(rec.id);
+        let weak_pic = picture.downgrade();
+        let generation = self.generation.get();
+        let weak_panel = self.self_weak.borrow().clone();
+        let ctx = self.ctx.clone();
+        glib::spawn_future_local(async move {
+            let src = source.clone();
+            let decoded = gtk4::gio::spawn_blocking(move || {
+                let img = image::open(&src).ok()?;
+                let small = img.thumbnail(320, 200);
+                if let Some(id) = generate_for {
+                    let _ = ctx
+                        .thumbnails
+                        .generate_from_image(id, &img, Some(&ctx.history_store));
+                }
+                Some(small.to_rgba8())
+            })
+            .await;
+            let Ok(Some(rgba)) = decoded else { return };
+            let Some(panel) = weak_panel.and_then(|w| w.upgrade()) else {
+                return;
+            };
+            let texture = rgba_to_texture(&rgba);
+            {
+                let mut cache = panel.thumb_cache.borrow_mut();
+                if cache.len() >= THUMB_CACHE_LIMIT {
+                    cache.clear();
+                }
+                cache.insert(source, texture.clone().upcast());
+            }
+            if panel.generation.get() == generation
+                && let Some(pic) = weak_pic.upgrade()
+            {
+                pic.set_paintable(Some(&texture));
+            }
+        });
     }
 
     fn build_card(&self, rec: CaptureHistoryRecord, compact: bool) -> gtk4::Box {
@@ -272,19 +371,7 @@ impl HistoryFloatingPanel {
             if compact { 72 } else { 196 },
             if compact { 48 } else { 122 },
         );
-        if let Some(thumb_path) = rec.existing_thumbnail_path() {
-            if let Ok(img) = image::open(thumb_path) {
-                let tex = rgba_to_texture(&img.to_rgba8());
-                thumb.set_paintable(Some(&tex));
-            }
-        } else if rec.capture_type == CaptureHistoryType::Screenshot
-            && rec.file_exists()
-            && let Ok(img) = image::open(&rec.file_path)
-        {
-            let resized = img.thumbnail(320, 200).to_rgba8();
-            let tex = rgba_to_texture(&resized);
-            thumb.set_paintable(Some(&tex));
-        }
+        self.load_thumbnail(&thumb, &rec);
 
         let info = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
         info.set_hexpand(true);
