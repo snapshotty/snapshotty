@@ -637,6 +637,89 @@ pub fn recording(env: &TabEnv) -> gtk4::Box {
         |p| p.recording.recording_quality,
         |p, v| p.recording.recording_quality = v,
     );
+    let cam_card = k.card(&page, Some("Camera in Recordings"));
+    let cameras = crate::backend::camera::list_cameras();
+    if cameras.is_empty() {
+        k.row(
+            &cam_card,
+            "Camera",
+            Some("No camera was found. The Camera button in the recording bar is disabled until one is connected"),
+            &gtk4::Label::new(Some("None")),
+        );
+    } else {
+        let mut choices: Vec<(usize, String)> = vec![(0, "First available".to_string())];
+        choices.extend(
+            cameras
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (i + 1, c.name.clone())),
+        );
+        let paths: Vec<String> = cameras.iter().map(|c| c.path.clone()).collect();
+        let paths_get = paths.clone();
+        k.dropdown_row(
+            &cam_card,
+            "Camera",
+            Some("Recorded with the screen and added as a picture-in-picture when you stop"),
+            choices,
+            move |p| {
+                paths_get
+                    .iter()
+                    .position(|d| *d == p.recording.camera_device_id)
+                    .map_or(0, |i| i + 1)
+            },
+            move |p, i| {
+                p.recording.camera_device_id = i
+                    .checked_sub(1)
+                    .and_then(|i| paths.get(i))
+                    .cloned()
+                    .unwrap_or_default();
+            },
+        );
+    }
+    k.dropdown_row(
+        &cam_card,
+        "Shape",
+        None,
+        opts(&[(0usize, "Circle"), (1, "Square"), (2, "Rectangle")]),
+        |p| match p.recording.camera_shape.as_str() {
+            "square" => 1,
+            "rectangle" => 2,
+            _ => 0,
+        },
+        |p, i| {
+            p.recording.camera_shape = ["circle", "square", "rectangle"][i.min(2)].to_string();
+        },
+    );
+    k.switch_row(
+        &cam_card,
+        "Mirror the picture",
+        Some("Like a mirror, as most video calls show you"),
+        |p| p.recording.camera_mirror,
+        |p, v| p.recording.camera_mirror = v,
+    );
+    k.spin_row(
+        &cam_card,
+        "Size (% of the video width)",
+        None,
+        10.0,
+        50.0,
+        1.0,
+        0,
+        |p| (p.recording.camera_size * 100.0).round(),
+        |p, v| p.recording.camera_size = v / 100.0,
+    );
+    k.spin_row(
+        &cam_card,
+        "Corner radius (square and rectangle)",
+        None,
+        0.0,
+        80.0,
+        2.0,
+        0,
+        |p| p.recording.camera_corner_radius,
+        |p, v| p.recording.camera_corner_radius = v,
+    );
+
     let keys_card = k.card(&page, Some("Keystrokes in Recordings"));
     k.switch_row(
         &keys_card,

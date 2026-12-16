@@ -5,6 +5,7 @@
 //! * [`recorder`]: PipeWire / GStreamer (with an FFmpeg fallback) screen recorder.
 //! * [`hotkeys_clipboard`]: global shortcuts (portal + GNOME custom keybindings) and the system clipboard.
 
+pub mod camera;
 pub mod display_capture;
 pub mod gnome_screencast;
 pub mod hotkeys_clipboard;

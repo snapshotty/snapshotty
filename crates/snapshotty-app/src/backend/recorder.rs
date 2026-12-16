@@ -2,7 +2,7 @@
 //! audio RMS metering, pause timeline, Studio metadata sidecars, and GIF conversion.
 
 use crate::backend::{
-    DisplayBackend, command_exists, gnome_screencast, portal_runtime, run_stdout,
+    DisplayBackend, camera, command_exists, gnome_screencast, portal_runtime, run_stdout,
 };
 use crate::state::{AppAction, AppContext};
 use anyhow::{Context, Result, anyhow, bail};
@@ -177,6 +177,57 @@ struct FfmpegSegments {
     files: Vec<PathBuf>,
 }
 
+/// The webcam recorded next to the screen; burned into the saved video as a picture-in-picture.
+struct CameraRecording {
+    device: String,
+    opts: camera::PipOptions,
+    /// Segment files in recording order (a pause ends one and a resume starts the next).
+    files: Vec<PathBuf>,
+    child: Option<Child>,
+}
+
+impl CameraRecording {
+    fn segment_path(staging: &Path, index: usize) -> PathBuf {
+        gnome_screencast::with_extension(
+            &gnome_screencast::segment_template(&staging.join("camera"), index),
+            "mp4",
+        )
+    }
+
+    /// Ends the running segment.
+    fn pause(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            interrupt_and_wait(&mut child, Duration::from_secs(5));
+        }
+    }
+
+    /// Starts the next segment.
+    fn resume(&mut self, staging: &Path) -> Result<()> {
+        let next = Self::segment_path(staging, self.files.len());
+        self.child = Some(camera::spawn_camera_recorder(&self.device, &next)?);
+        self.files.push(next);
+        Ok(())
+    }
+
+    /// Stops recording and joins the segments into one file, or `None` if nothing usable exists.
+    fn finish(&mut self, staging: &Path) -> Option<PathBuf> {
+        self.pause();
+        let usable: Vec<PathBuf> = self
+            .files
+            .iter()
+            .filter(|f| std::fs::metadata(f).is_ok_and(|m| m.len() > 1024))
+            .cloned()
+            .collect();
+        if usable.is_empty() {
+            return None;
+        }
+        let out = staging.join("camera-final.mp4");
+        gnome_screencast::join_and_finalize(&usable, &[], &out)
+            .ok()
+            .map(|()| out)
+    }
+}
+
 struct ActiveSession {
     id: String,
     req: StartRecordingRequest,
@@ -188,6 +239,7 @@ struct ActiveSession {
     /// normal file with the index up front when the recording ends.
     fragmented: bool,
     ffmpeg: Option<FfmpegSegments>,
+    camera: Option<CameraRecording>,
     backend: Option<CaptureBackendHandle>,
     stop_flag: Arc<AtomicBool>,
     telemetry: Arc<Mutex<TelemetryState>>,
@@ -305,6 +357,9 @@ impl ScreenRecordingManager {
                 mic_source: mic_source.clone(),
                 files: vec![raw_video_path.clone()],
             });
+        let camera = (req.record_camera && !req.convert_to_gif)
+            .then(|| self.start_camera(&staging_dir))
+            .flatten();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let telemetry = Arc::new(Mutex::new(TelemetryState {
             mouse_samples: Vec::with_capacity(512),
@@ -442,6 +497,7 @@ impl ScreenRecordingManager {
             raw_video_path,
             fragmented,
             ffmpeg,
+            camera,
             backend: Some(backend),
             stop_flag,
             telemetry,
@@ -451,6 +507,42 @@ impl ScreenRecordingManager {
         });
 
         Ok(snap)
+    }
+
+    /// Starts the webcam recording for a screen recording. A camera that cannot start does not stop
+    /// the screen recording; the user is told and the recording goes on without it.
+    fn start_camera(&self, staging: &Path) -> Option<CameraRecording> {
+        let prefs = self.ctx.prefs().recording;
+        let tell = |msg: String| {
+            self.ctx.dispatch(AppAction::ShowToast {
+                title: "Camera not recorded".into(),
+                body: Some(msg),
+                is_error: true,
+            });
+        };
+        let Some(device) = camera::pick_camera(&prefs.camera_device_id, &camera::list_cameras())
+        else {
+            tell("No camera was found.".into());
+            return None;
+        };
+        let first = CameraRecording::segment_path(staging, 0);
+        match camera::spawn_camera_recorder(&device.path, &first) {
+            Ok(child) => Some(CameraRecording {
+                device: device.path,
+                opts: camera::PipOptions {
+                    shape: camera::PipShape::from_setting(&prefs.camera_shape),
+                    mirror: prefs.camera_mirror,
+                    size_fraction: prefs.camera_size,
+                    corner_radius: prefs.camera_corner_radius,
+                },
+                files: vec![first],
+                child: Some(child),
+            }),
+            Err(err) => {
+                tell(format!("{err:#}"));
+                None
+            }
+        }
     }
 
     pub fn pause(&self) -> Result<()> {
@@ -476,6 +568,9 @@ impl ScreenRecordingManager {
                 interrupt_and_wait(child, Duration::from_secs(5));
             }
             None => {}
+        }
+        if let Some(cam) = &mut s.camera {
+            cam.pause();
         }
         s.timeline.pause(Instant::now());
         s.state = RecordingLifecycleState::Paused;
@@ -517,6 +612,11 @@ impl ScreenRecordingManager {
                 seg.files.push(next);
             }
             None => {}
+        }
+        if let Some(cam) = &mut s.camera
+            && let Err(err) = cam.resume(&s.staging_dir)
+        {
+            tracing::warn!("camera did not resume: {err:#}");
         }
         s.timeline.resume(Instant::now());
         s.state = RecordingLifecycleState::Recording;
@@ -599,6 +699,11 @@ impl ScreenRecordingManager {
                 .with_context(|| format!("Could not join the recording's parts. {}", kept()))?;
             active.fragmented = false;
         }
+
+        let camera_file = active
+            .camera
+            .as_mut()
+            .and_then(|c| c.finish(&active.staging_dir));
 
         self.display.hide_recording_mask();
         self.ctx.is_recording.store(false, Ordering::SeqCst);
@@ -705,6 +810,25 @@ impl ScreenRecordingManager {
             }
             move_or_copy(&active.raw_video_path, &dest_path)
                 .with_context(|| format!("Could not save the recording. {}", kept()))?;
+        }
+
+        // Webcam picture-in-picture: burned into the saved video while the camera file still exists.
+        if let Some(cam_file) = &camera_file
+            && !active.req.convert_to_gif
+        {
+            let opts = active
+                .camera
+                .as_ref()
+                .map(|c| c.opts)
+                .expect("a camera file implies a camera recording");
+            if let Err(err) = camera::burn_in(&dest_path, cam_file, opts) {
+                tracing::warn!("could not add the camera picture: {err:#}");
+                self.ctx.dispatch(AppAction::ShowToast {
+                    title: "Camera picture not added".into(),
+                    body: Some(format!("{err:#}. The recording was saved without it.")),
+                    is_error: true,
+                });
+            }
         }
 
         // Clean up staging folder now that the file has landed safely.
@@ -908,6 +1032,9 @@ impl ScreenRecordingManager {
         };
         if let Some(ref mut a) = active {
             a.stop_flag.store(true, Ordering::SeqCst);
+            if let Some(cam) = &mut a.camera {
+                cam.pause();
+            }
             let _ = self.finish_backend(a.backend.take(), true);
             for handle in a.worker_handles.drain(..) {
                 let _ = handle.join();

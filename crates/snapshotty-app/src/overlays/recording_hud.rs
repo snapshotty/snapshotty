@@ -778,6 +778,17 @@ impl RecordingHud {
         clicks_btn.set_tooltip_text(Some("Highlight pointer clicks with ripple rings"));
         clicks_btn.set_active(prefs.recording.recording_highlight_clicks);
 
+        // Camera picture-in-picture: only offered when the system has a camera.
+        let cameras = crate::backend::camera::list_cameras();
+        let cam_btn = gtk4::ToggleButton::with_label("Camera");
+        cam_btn.set_sensitive(!cameras.is_empty());
+        cam_btn.set_active(prefs.recording.record_camera && !cameras.is_empty());
+        cam_btn.set_tooltip_text(Some(if cameras.is_empty() {
+            "No camera was found"
+        } else {
+            "Show your camera in a corner of the recording"
+        }));
+
         let mic_btn = gtk4::ToggleButton::with_label("Mic");
         mic_btn.set_active(prefs.recording.recording_capture_microphone);
 
@@ -793,6 +804,7 @@ impl RecordingHud {
         root.append(&dim_lbl);
         root.append(&gif_btn);
         root.append(&clicks_btn);
+        root.append(&cam_btn);
         root.append(&mic_btn);
         root.append(&sys_btn);
         root.append(&cur_btn);
@@ -805,8 +817,10 @@ impl RecordingHud {
         let coord_click = coord.clone();
         rec_btn.connect_clicked(move |_| {
             let hl_clicks = clicks_btn.is_active();
+            let with_camera = cam_btn.is_active();
             coord_click.ctx.update_preferences(|p| {
                 p.recording.recording_highlight_clicks = hl_clicks;
+                p.recording.record_camera = with_camera;
             });
             let prefs_now = coord_click.ctx.prefs();
             let req = StartRecordingRequest {
@@ -821,8 +835,7 @@ impl RecordingHud {
                 show_cursor: cur_btn.is_active(),
                 system_audio: sys_btn.is_active(),
                 microphone: mic_btn.is_active(),
-                // Webcam recording is not implemented; the request field stays for the CLI.
-                record_camera: false,
+                record_camera: with_camera,
                 output_override: None,
                 is_cli_session: false,
             };
