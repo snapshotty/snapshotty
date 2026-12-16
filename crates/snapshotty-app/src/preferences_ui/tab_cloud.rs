@@ -72,6 +72,8 @@ pub fn cloud(env: &TabEnv) -> gtk4::Box {
         |p, v| p.cloud.google_drive_folder = v,
     );
 
+    google_drive_card(&k, &page);
+
     let cred_card = k.card(&page, Some("Credentials & Link Policy"));
     let has_s3 = k
         .ctx
@@ -173,4 +175,110 @@ pub fn cloud(env: &TabEnv) -> gtk4::Box {
     );
 
     page
+}
+
+/// "Connect Google Drive": Drive needs the user's own OAuth desktop client (id and secret) and a
+/// one-time sign-in in the browser; the refresh token it returns is kept with the other secrets.
+fn google_drive_card(k: &super::ui_kit::Kit, page: &gtk4::Box) {
+    const SERVICE: &str = "snapshotty.cloud";
+    let card = k.card(page, Some("Google Drive"));
+    let connected = k
+        .ctx
+        .secrets
+        .get(SERVICE, "google_refresh_token")
+        .ok()
+        .flatten()
+        .is_some_and(|t| !t.trim().is_empty());
+    let status = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    status.append(&badge(
+        if connected {
+            "Connected"
+        } else {
+            "Not connected"
+        },
+        if connected { "ok" } else { "neutral" },
+    ));
+    k.row(
+        &card,
+        "Account",
+        Some("Create an OAuth client of type \"Desktop app\" in Google Cloud Console and paste its id and secret"),
+        &status,
+    );
+    let k_btn = k.clone();
+    k.button_row(
+        &card,
+        if connected {
+            "Reconnect Google Drive"
+        } else {
+            "Connect Google Drive"
+        },
+        Some("Opens your browser to sign in; nothing leaves this computer except to Google"),
+        "Connect…",
+        move |_| {
+            let k = k_btn.clone();
+            prompt_fields(
+                k.parent_window().as_ref(),
+                "Connect Google Drive",
+                "Enter the OAuth client from your Google Cloud project. Your browser opens next.",
+                vec![
+                    PromptField::text(
+                        "Client ID",
+                        &k.ctx
+                            .secrets
+                            .get(SERVICE, "google_client_id")
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default(),
+                    ),
+                    PromptField::secret("Client secret"),
+                ],
+                "Sign In",
+                move |vals| {
+                    let id = vals[0].trim().to_string();
+                    let stored_secret = k
+                        .ctx
+                        .secrets
+                        .get(SERVICE, "google_client_secret")
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    let secret = if vals[1].trim().is_empty() {
+                        stored_secret
+                    } else {
+                        vals[1].trim().to_string()
+                    };
+                    if id.is_empty() || secret.is_empty() {
+                        return Err("Enter both the client id and the client secret".into());
+                    }
+                    let _ = k.ctx.secrets.set(SERVICE, "google_client_id", &id);
+                    let _ = k.ctx.secrets.set(SERVICE, "google_client_secret", &secret);
+                    k.toast_ok("Finish signing in in your browser (2 minutes)");
+                    let k_done = k.clone();
+                    let ctx = k.ctx.clone();
+                    crate::overlays::common::run_blocking(
+                        move || {
+                            snapshotty_cloud::GoogleDriveOAuthService::new()
+                                .start_authorization(&id, &secret, |url| {
+                                    crate::state::AppContext::open_url(url);
+                                    Ok(())
+                                })
+                                .map(|tokens| {
+                                    let _ = ctx.secrets.set(
+                                        SERVICE,
+                                        "google_refresh_token",
+                                        &tokens.refresh_token,
+                                    );
+                                })
+                                .map_err(|e| e.to_string())
+                        },
+                        move |res| match res {
+                            Ok(()) => k_done.toast_ok("Google Drive connected"),
+                            Err(e) => k_done.toast_err(&format!("Google sign-in failed: {e}")),
+                        },
+                    );
+                    Ok(())
+                },
+            );
+        },
+    );
 }
