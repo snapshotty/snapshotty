@@ -636,7 +636,11 @@ impl RulerSession {
             snapshot,
             raster,
             pointer: Cell::new(initial_ptr),
-            unit: Cell::new(MeasureUnit::Pixels),
+            // Starts in the unit chosen in Settings; Tab switches and the choice is remembered.
+            unit: Cell::new(match coord.ctx.prefs().capture.screen_ruler_unit {
+                snapshotty_config::MeasureUnit::Pixels => MeasureUnit::Pixels,
+                snapshotty_config::MeasureUnit::Points => MeasureUnit::Points,
+            }),
             anchor: Cell::new(None),
             locked_span: RefCell::new(None),
         });
@@ -767,7 +771,14 @@ impl OverlayHandler for RulerSession {
                 pressed: true,
                 ..
             } => {
-                self.unit.set(self.unit.get().toggled());
+                let next = self.unit.get().toggled();
+                self.unit.set(next);
+                self.coord.ctx.update_preferences(|p| {
+                    p.capture.screen_ruler_unit = match next {
+                        MeasureUnit::Pixels => snapshotty_config::MeasureUnit::Pixels,
+                        MeasureUnit::Points => snapshotty_config::MeasureUnit::Points,
+                    };
+                });
                 self.coord.pool.queue_draw();
                 true
             }
@@ -1098,16 +1109,19 @@ pub fn run_cutout(coord: &Rc<OverlayCoordinator>, img: RgbaImage, mut meta: Capt
                 &dyn_img,
                 Some(&ctx.paths.models_dir()),
             )?;
+            let auto_crop = ctx.prefs().capture.background_cutout_auto_crop;
             let final_img = match res.auto_crop {
-                ForegroundAutoCropDecision::Suggested(crop) => DynamicImage::ImageRgba8(res.image)
-                    .crop_imm(
-                        crop.min_x().max(0.0) as u32,
-                        crop.min_y().max(0.0) as u32,
-                        crop.width.max(1.0) as u32,
-                        crop.height.max(1.0) as u32,
-                    )
-                    .to_rgba8(),
-                ForegroundAutoCropDecision::Skipped(_) => res.image,
+                ForegroundAutoCropDecision::Suggested(crop) if auto_crop => {
+                    DynamicImage::ImageRgba8(res.image)
+                        .crop_imm(
+                            crop.min_x().max(0.0) as u32,
+                            crop.min_y().max(0.0) as u32,
+                            crop.width.max(1.0) as u32,
+                            crop.height.max(1.0) as u32,
+                        )
+                        .to_rgba8()
+                }
+                _ => res.image,
             };
             Ok::<RgbaImage, anyhow::Error>(final_img)
         },

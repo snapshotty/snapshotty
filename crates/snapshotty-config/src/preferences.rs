@@ -765,6 +765,18 @@ pub enum RecordingMaxResolution {
 }
 
 impl RecordingMaxResolution {
+    /// The tallest a recording may be, in pixels; `None` keeps whatever was recorded.
+    pub fn max_height(self) -> Option<u32> {
+        match self {
+            Self::Auto | Self::Native => None,
+            Self::Uhd4k => Some(2160),
+            Self::Qhd1440 => Some(1440),
+            Self::Fhd1080 => Some(1080),
+            Self::Hd720 => Some(720),
+            Self::Sd480 => Some(480),
+        }
+    }
+
     pub fn raw_value(self) -> &'static str {
         match self {
             Self::Auto => "auto",

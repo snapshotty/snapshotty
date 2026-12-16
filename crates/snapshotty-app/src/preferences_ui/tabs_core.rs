@@ -494,6 +494,24 @@ pub fn capture(env: &TabEnv) -> gtk4::Box {
     );
     k.switch_row(
         &area_card,
+        "Crop background cutouts to the subject",
+        Some("After removing the background, trim the empty border around what is left"),
+        |p| p.capture.background_cutout_auto_crop,
+        |p, v| p.capture.background_cutout_auto_crop = v,
+    );
+    k.dropdown_row(
+        &area_card,
+        "Screen ruler unit",
+        Some("Tab switches it while measuring"),
+        opts(&[
+            (snapshotty_config::MeasureUnit::Points, "Points (logical)"),
+            (snapshotty_config::MeasureUnit::Pixels, "Pixels (physical)"),
+        ]),
+        |p| p.capture.screen_ruler_unit,
+        |p, v| p.capture.screen_ruler_unit = v,
+    );
+    k.switch_row(
+        &area_card,
         "Show hints in Scrolling Capture",
         Some("A short how-to at the top of the scrolling capture panel"),
         |p| p.capture.scrolling_show_hints,
@@ -618,6 +636,27 @@ pub fn recording(env: &TabEnv) -> gtk4::Box {
         ]),
         |p| p.recording.recording_quality,
         |p, v| p.recording.recording_quality = v,
+    );
+    k.dropdown_row(
+        &enc_card,
+        "Maximum resolution",
+        Some("A recording taller than this is scaled down when it is saved"),
+        opts(&[
+            (
+                snapshotty_config::RecordingMaxResolution::Auto,
+                "Keep as recorded",
+            ),
+            (
+                snapshotty_config::RecordingMaxResolution::Uhd4k,
+                "4K (2160p)",
+            ),
+            (snapshotty_config::RecordingMaxResolution::Qhd1440, "1440p"),
+            (snapshotty_config::RecordingMaxResolution::Fhd1080, "1080p"),
+            (snapshotty_config::RecordingMaxResolution::Hd720, "720p"),
+            (snapshotty_config::RecordingMaxResolution::Sd480, "480p"),
+        ]),
+        |p| p.recording.recording_max_resolution,
+        |p, v| p.recording.recording_max_resolution = v,
     );
     k.dropdown_row(
         &enc_card,

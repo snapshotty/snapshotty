@@ -729,6 +729,14 @@ impl ScreenRecordingManager {
             }
         }
 
+        // "Maximum resolution" in Settings: shrink a recording taller than the limit.
+        if !is_gif_output
+            && let Some(max_h) = prefs.recording.recording_max_resolution.max_height()
+            && let Err(err) = downscale_to_max_height(&dest_path, max_h)
+        {
+            tracing::warn!("could not downscale the recording: {err:#}");
+        }
+
         let probed = snapshotty_video::MediaProbeInfo::probe(&dest_path).ok();
         let width = probed
             .as_ref()
@@ -1279,6 +1287,68 @@ fn spawn_ffmpeg_recorder(
     Ok(child)
 }
 
+/// Size a `width`x`height` video becomes under a `max_height` limit, keeping the aspect ratio and
+/// even dimensions (H.264 needs them). `None` when it already fits.
+pub(crate) fn downscaled_size(width: u32, height: u32, max_height: u32) -> Option<(u32, u32)> {
+    if height <= max_height || width == 0 {
+        return None;
+    }
+    let new_h = max_height & !1;
+    let new_w = ((u64::from(width) * u64::from(new_h) / u64::from(height)) as u32) & !1;
+    Some((new_w.max(2), new_h.max(2)))
+}
+
+/// Re-encodes `path` in place at a lower resolution when it is taller than `max_height`; audio is
+/// copied. The original is replaced only after the new file is checked.
+fn downscale_to_max_height(path: &Path, max_height: u32) -> Result<()> {
+    let info = snapshotty_video::MediaProbeInfo::probe(path)?;
+    let Some((w, h)) = downscaled_size(
+        info.natural_size.width.round() as u32,
+        info.natural_size.height.round() as u32,
+        max_height,
+    ) else {
+        return Ok(());
+    };
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    let tmp = path.with_file_name(format!(".downscaling.{ext}"));
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0",
+            "-vf",
+            &format!("scale={w}:{h}:flags=lanczos"),
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "copy",
+        ])
+        .args(if ext == "mp4" {
+            ["-movflags", "+faststart"]
+        } else {
+            ["-f", "mov"]
+        })
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .status()
+        .context("could not run ffmpeg")?;
+    let ok = status.success()
+        && snapshotty_video::MediaProbeInfo::probe(&tmp)
+            .is_ok_and(|i| (i.duration_seconds - info.duration_seconds).abs() < 1.0);
+    if !ok {
+        let _ = fs::remove_file(&tmp);
+        bail!("ffmpeg could not scale the recording to {w}x{h}");
+    }
+    fs::rename(&tmp, path).context("could not replace the recording")
+}
+
 /// Asks ffmpeg to finish (SIGINT writes the file's trailer) and waits for it, killing it after
 /// `timeout`. Does nothing for a process that already exited, so a stale pid is never signalled.
 fn interrupt_and_wait(child: &mut Child, timeout: Duration) {
@@ -1516,5 +1586,59 @@ mod tests {
         let mons = parse_pactl_sources(sample, true);
         assert_eq!(mons.len(), 1);
         assert!(mons[0].0.ends_with(".monitor"));
+    }
+
+    #[test]
+    fn downscaling_keeps_the_aspect_ratio_and_even_sizes() {
+        assert_eq!(downscaled_size(3840, 2160, 1080), Some((1920, 1080)));
+        assert_eq!(downscaled_size(1920, 1080, 1080), None, "already fits");
+        assert_eq!(downscaled_size(1304, 606, 480), Some((1032, 480)));
+        assert_eq!(downscaled_size(2561, 1441, 720), Some((1278, 720)));
+        assert_eq!(downscaled_size(0, 500, 100), None);
+    }
+
+    #[test]
+    fn a_tall_recording_is_scaled_down_and_keeps_its_length() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big.mp4");
+        let ok = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=1280x720:rate=15:duration=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&file)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        downscale_to_max_height(&file, 360).unwrap();
+        let info = snapshotty_video::MediaProbeInfo::probe(&file).unwrap();
+        assert_eq!(
+            (
+                info.natural_size.width as u32,
+                info.natural_size.height as u32
+            ),
+            (640, 360)
+        );
+        assert!((info.duration_seconds - 2.0).abs() < 0.5);
+        assert_eq!(info.audio_track_ids.len(), 1, "audio is kept");
     }
 }
