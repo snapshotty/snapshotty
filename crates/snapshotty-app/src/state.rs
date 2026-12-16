@@ -86,6 +86,13 @@ pub enum AppAction {
         path: Option<PathBuf>,
         quick_access_id: Option<Uuid>,
     },
+    /// Add a Quick Access card with a known id (used by automations, which refer to it later).
+    ShowQuickAccessCard {
+        id: Uuid,
+        path: PathBuf,
+        is_video: bool,
+        is_gif: bool,
+    },
     /// An editor opened from (or closed for) a Quick Access card: hold the card while editing.
     QuickAccessEditing {
         id: Uuid,

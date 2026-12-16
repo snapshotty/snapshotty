@@ -17,8 +17,8 @@ pub use preferences::{
     OcrTranslatePreferences, Preferences, PreferencesStore, QuickAccessActionSlot,
     QuickAccessAnimationStyle, QuickAccessPinZoomMode, QuickAccessPosition, QuickAccessPreferences,
     QuickAccessTrackpadSwipeMode, RecordingMaxResolution, RecordingOutputMode,
-    RecordingPreferences, StampPreferences, UpdateChannel, UpdatesPreferences, VideoEditorAiLayout,
-    VideoFormat, VideoQuality,
+    RecordingPreferences, UpdateChannel, UpdatesPreferences, VideoEditorAiLayout, VideoFormat,
+    VideoQuality,
 };
 pub use secrets::{SecretBackend, SecretStore};
 pub use shortcuts::{

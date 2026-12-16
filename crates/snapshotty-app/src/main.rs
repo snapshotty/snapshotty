@@ -490,6 +490,16 @@ fn main() {
                                 );
                             }
                         }
+                        AppAction::ShowQuickAccessCard {
+                            id,
+                            path,
+                            is_video,
+                            is_gif,
+                        } => {
+                            if ctx_c.prefs().quick_access.enabled {
+                                qa_c.enqueue_capture_with_id(id, path, is_video, is_gif);
+                            }
+                        }
                         AppAction::QuickAccessEditing { id, editing } => {
                             qa_c.mark_editing(id, editing);
                         }

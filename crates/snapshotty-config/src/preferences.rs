@@ -1196,26 +1196,6 @@ impl Default for MagnifierStyle {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct StampPreferences {
-    pub current: String,
-    pub size: f64,
-    pub opacity: f64,
-    pub is_sticker_style: bool,
-}
-
-impl Default for StampPreferences {
-    fn default() -> Self {
-        Self {
-            current: "sticker:approved".to_string(),
-            size: 120.0,
-            opacity: 1.0,
-            is_sticker_style: true,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudProviderType {
@@ -1824,7 +1804,6 @@ pub struct AnnotatePreferences {
     pub measure_unit: MeasureUnit,
     pub measure_axis: MeasureAxis,
     pub magnifier_style: MagnifierStyle,
-    pub stamp_preferences: StampPreferences,
     pub favorite_colors_by_role: BTreeMap<String, Vec<String>>,
     pub custom_colors: Vec<String>,
     pub ai_provider: String,
@@ -1851,7 +1830,6 @@ impl Default for AnnotatePreferences {
             measure_unit: MeasureUnit::Points,
             measure_axis: MeasureAxis::Both,
             magnifier_style: MagnifierStyle::default(),
-            stamp_preferences: StampPreferences::default(),
             favorite_colors_by_role: BTreeMap::new(),
             custom_colors: Vec::new(),
             ai_provider: "automatic".to_string(),

@@ -724,7 +724,19 @@ impl QuickAccessController {
 
     /// Adds a freshly captured file to the stack and returns its card id.
     pub fn enqueue_capture(self: &Rc<Self>, path: PathBuf, is_video: bool, is_gif: bool) -> Uuid {
-        self.enqueue_internal(path, is_video, is_gif, false)
+        self.enqueue_internal(path, is_video, is_gif, false, None)
+    }
+
+    /// Like [`Self::enqueue_capture`] with the card id chosen by the caller, so work started
+    /// elsewhere (an automation) can refer to the card before it exists.
+    pub fn enqueue_capture_with_id(
+        self: &Rc<Self>,
+        id: Uuid,
+        path: PathBuf,
+        is_video: bool,
+        is_gif: bool,
+    ) {
+        self.enqueue_internal(path, is_video, is_gif, false, Some(id));
     }
 
     pub fn set_cloud_link(&self, id: Uuid, link: String) {
@@ -805,8 +817,9 @@ impl QuickAccessController {
         is_video: bool,
         is_gif: bool,
         force: bool,
+        id: Option<Uuid>,
     ) -> Uuid {
-        let id = Uuid::new_v4();
+        let id = id.unwrap_or_else(Uuid::new_v4);
         let prefs = self.qa_prefs();
         if (!prefs.enabled && !force) || !path.exists() {
             return id;
@@ -2452,7 +2465,7 @@ pub fn restore_to_quick_access(ctx: &AppContext, path: &Path) -> Option<Uuid> {
     let controller = ACTIVE_CONTROLLER.with(|slot| slot.borrow().upgrade());
     match controller {
         Some(controller) => {
-            Some(controller.enqueue_internal(path.to_path_buf(), is_video, is_gif, true))
+            Some(controller.enqueue_internal(path.to_path_buf(), is_video, is_gif, true, None))
         }
         None => {
             ctx.dispatch(AppAction::PostCaptureCompleted {

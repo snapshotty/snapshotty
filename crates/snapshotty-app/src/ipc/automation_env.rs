@@ -193,14 +193,14 @@ impl AutomationRunEnvironment for AppAutomationBridge {
         kind: AutomationFileKind,
         _session_data: Option<&AnnotationSessionData>,
     ) -> Option<Uuid> {
-        self.ctx.dispatch(AppAction::PostCaptureCompleted {
+        let id = Uuid::new_v4();
+        self.ctx.dispatch(AppAction::ShowQuickAccessCard {
+            id,
             path: path.to_path_buf(),
             is_video: kind == AutomationFileKind::Video,
             is_gif: kind == AutomationFileKind::Gif,
-            pin_to_screen: false,
-            skip_quick_access: false,
         });
-        Some(Uuid::new_v4())
+        Some(id)
     }
 
     fn open_annotate(
