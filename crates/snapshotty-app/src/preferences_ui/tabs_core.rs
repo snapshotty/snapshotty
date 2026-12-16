@@ -563,6 +563,34 @@ pub fn recording(env: &TabEnv) -> gtk4::Box {
     );
     k.spin_row(
         &enc_card,
+        "Zoom transition (s)",
+        Some("How long a zoom in Video Studio takes to ease in and out"),
+        0.1,
+        2.0,
+        0.1,
+        1,
+        |p| p.recording.video_editor_zoom_transition_duration,
+        |p, v| p.recording.video_editor_zoom_transition_duration = v,
+    );
+    k.dropdown_row(
+        &enc_card,
+        "Video Studio panel",
+        Some("Where the cursor, zoom and camera controls sit in Video Studio"),
+        opts(&[
+            (
+                snapshotty_config::VideoEditorAiLayout::Sidebar,
+                "Beside the preview",
+            ),
+            (
+                snapshotty_config::VideoEditorAiLayout::Dock,
+                "Under the timeline",
+            ),
+        ]),
+        |p| p.recording.video_editor_ai_layout,
+        |p, v| p.recording.video_editor_ai_layout = v,
+    );
+    k.spin_row(
+        &enc_card,
         "Frame Rate (FPS)",
         None,
         15.0,

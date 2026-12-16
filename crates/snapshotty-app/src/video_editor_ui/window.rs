@@ -11,6 +11,7 @@ use crate::state::{AppAction, AppContext};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
+use snapshotty_config::VideoEditorAiLayout;
 use snapshotty_core::{CaptureKind, CaptureNamingContext, CaptureOutputNaming, SnapshottyPaths};
 use snapshotty_db::CaptureHistoryType;
 use snapshotty_video::{CameraLayer, CursorLayer, VideoEditorExporter, VideoEditorState};
@@ -72,7 +73,16 @@ impl VideoEditorWindowManager {
 
     fn launch_editor(self: &Rc<Self>, path: PathBuf, quick_access_id: Option<Uuid>) {
         let ed_state = match VideoEditorState::open(&path, Some(&self.ctx.paths)) {
-            Ok(s) => s,
+            Ok(mut s) => {
+                // "Zoom transition" in Settings: how long a zoom takes to ease in and out.
+                s.zoom_transition_duration = self
+                    .ctx
+                    .prefs()
+                    .recording
+                    .video_editor_zoom_transition_duration
+                    .clamp(0.1, 2.0);
+                s
+            }
             Err(err) => {
                 self.ctx.dispatch(AppAction::ShowToast {
                     title: "Cannot open video".into(),
@@ -685,12 +695,21 @@ impl VideoEditorWindowManager {
         let main_h = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         main_h.set_vexpand(true);
         main_h.append(&preview_area);
-        main_h.append(&inspector);
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.append(&top_bar);
         root.append(&main_h);
         root.append(&timeline.widget);
+        // "Studio panel position" in Settings: beside the preview, or docked under the timeline.
+        if self.ctx.prefs().recording.video_editor_ai_layout == VideoEditorAiLayout::Dock {
+            inspector.set_hexpand(true);
+            inspector.set_min_content_height(220);
+            inspector.set_max_content_height(280);
+            inspector.set_propagate_natural_height(true);
+            root.append(&inspector);
+        } else {
+            main_h.append(&inspector);
+        }
         win.set_child(Some(&root));
 
         // 30fps preview & playback pump
