@@ -9,11 +9,14 @@ use super::common::{
 };
 use crate::backend::{DisplayBackend, RecordingLifecycleState, StartRecordingRequest};
 use crate::design_system::{apply_surface_input_region, rounded_rect_path};
+use crate::keystrokes::{KeyTracker, KeystrokeMonitor};
 use crate::state::AppAction;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use snapshotty_config::{MouseHighlightConfig, VideoFormat};
+use snapshotty_config::{
+    KeystrokeOverlayConfig, KeystrokeOverlayPosition, MouseHighlightConfig, VideoFormat,
+};
 use snapshotty_core::{Color, Rect};
 use snapshotty_proto::CliWindow;
 use std::cell::{Cell, RefCell};
@@ -25,6 +28,96 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// A key (or combination) being shown in the recording, and when it appeared.
+struct ShownKey {
+    text: String,
+    at: Instant,
+}
+
+type KeyLog = Rc<RefCell<Vec<ShownKey>>>;
+
+/// The name of the key with evdev code `code` in the current layout, for letters, digits and
+/// punctuation (`None` for keys without a character).
+fn layout_text_of(code: u16) -> Option<String> {
+    let display = gdk::Display::default()?;
+    let keys = display.map_keycode(u32::from(code) + 8)?;
+    keys.into_iter()
+        .find(|(k, _)| k.group() == 0 && k.level() == 0)
+        .and_then(|(_, keyval)| keyval.to_unicode())
+        .filter(|c| !c.is_control())
+        .map(|c| c.to_string())
+}
+
+/// Draws the shown keys (newest at the bottom or top, as configured) inside the recorded area.
+fn draw_keystrokes(cr: &cairo::Context, keys: &KeyLog, cfg: &KeystrokeOverlayConfig, area: Rect) {
+    let hold = cfg.display_duration.clamp(0.3, 10.0);
+    let font = cfg.font_size.clamp(10.0, 64.0);
+    let log = keys.borrow();
+    let mut live: Vec<(&str, f64)> = log
+        .iter()
+        .filter_map(|k| {
+            let age = k.at.elapsed().as_secs_f64();
+            (age < hold).then(|| (k.text.as_str(), (hold - age).min(0.3) / 0.3))
+        })
+        .collect();
+    live.truncate(3);
+    if live.is_empty() {
+        return;
+    }
+    let margin = 24.0;
+    let row_h = font + 22.0;
+    for (i, (text, alpha)) in live.iter().enumerate() {
+        crate::overlays::common::set_font(cr, font, true, false);
+        let (tw, _) = crate::overlays::common::text_size(cr, text);
+        let w = tw + 28.0;
+        let top = matches!(
+            cfg.position,
+            KeystrokeOverlayPosition::TopCenter
+                | KeystrokeOverlayPosition::TopLeft
+                | KeystrokeOverlayPosition::TopRight
+        );
+        let x = match cfg.position {
+            KeystrokeOverlayPosition::BottomLeft | KeystrokeOverlayPosition::TopLeft => {
+                area.x + margin
+            }
+            KeystrokeOverlayPosition::BottomRight | KeystrokeOverlayPosition::TopRight => {
+                area.max_x() - margin - w
+            }
+            _ => area.x + (area.width - w) / 2.0,
+        };
+        let step = row_h * i as f64;
+        let y = if top {
+            area.y + margin + step
+        } else {
+            area.max_y() - margin - row_h - step
+        };
+        let _ = cr.save();
+        cr.set_source_rgba(0.05, 0.05, 0.07, 0.78 * alpha);
+        let r = (font + 12.0) / 2.0;
+        cr.new_sub_path();
+        cr.arc(
+            x + r,
+            y + r,
+            r,
+            std::f64::consts::FRAC_PI_2,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        );
+        cr.arc(
+            x + w - r,
+            y + r,
+            r,
+            -std::f64::consts::FRAC_PI_2,
+            std::f64::consts::FRAC_PI_2,
+        );
+        cr.close_path();
+        let _ = cr.fill();
+        cr.set_source_rgba(1.0, 1.0, 1.0, *alpha);
+        cr.move_to(x + 14.0, y + r + font * 0.35);
+        let _ = cr.show_text(text);
+        let _ = cr.restore();
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RecordingTarget {
@@ -286,6 +379,9 @@ pub struct RecordingHud {
     ripple_source: RefCell<Option<glib::SourceId>>,
     click_stop: RefCell<Option<Arc<AtomicBool>>>,
     click_thread: RefCell<Option<JoinHandle<()>>>,
+    key_log: RefCell<Option<KeyLog>>,
+    key_monitor: RefCell<Option<KeystrokeMonitor>>,
+    key_source: RefCell<Option<glib::SourceId>>,
 }
 
 impl RecordingHud {
@@ -303,6 +399,9 @@ impl RecordingHud {
             ripple_source: RefCell::new(None),
             click_stop: RefCell::new(None),
             click_thread: RefCell::new(None),
+            key_log: RefCell::new(None),
+            key_monitor: RefCell::new(None),
+            key_source: RefCell::new(None),
         })
     }
 
@@ -330,6 +429,12 @@ impl RecordingHud {
     }
 
     pub fn dismiss_area_border(&self) {
+        if let Some(id) = self.key_source.borrow_mut().take() {
+            id.remove();
+        }
+        // Dropping the monitor stops reading the keyboard.
+        self.key_monitor.borrow_mut().take();
+        self.key_log.borrow_mut().take();
         if let Some(id) = self.ripple_source.borrow_mut().take() {
             id.remove();
         }
@@ -372,7 +477,8 @@ impl RecordingHud {
         let draw_border = prefs.recording.recording_show_area_border
             && !coord.display.is_shell_extension_active();
         let draw_ripples = active_recording && ripples.is_some();
-        if !draw_border && !draw_ripples && docked_pill.is_none() {
+        let key_log = self.key_log.borrow().clone();
+        if !draw_border && !draw_ripples && docked_pill.is_none() && key_log.is_none() {
             return;
         }
         let rect = rect.standardized();
@@ -409,6 +515,8 @@ impl RecordingHud {
             rect.width + 8.0 < mon.frame.width || rect.height + 8.0 < mon.frame.height;
         let mouse_hl_cfg = prefs.recording.mouse_highlight.clone();
         let ripples_draw = ripples.clone();
+        let keys_draw = key_log.clone();
+        let key_cfg = prefs.recording.keystroke_overlay.clone();
 
         area.set_draw_func(move |_, cr, w, h| {
             let _ = cr.save();
@@ -501,6 +609,9 @@ impl RecordingHud {
             if let Some(ref r_arc) = ripples_draw {
                 draw_click_ripples(cr, r_arc, &mouse_hl_cfg, origin_x, origin_y);
             }
+            if let Some(ref keys) = keys_draw {
+                draw_keystrokes(cr, keys, &key_cfg, Rect::new(rx, ry, rw, rh));
+            }
         });
 
         overlay.set_child(Some(&area));
@@ -569,6 +680,48 @@ impl RecordingHud {
                 glib::ControlFlow::Continue
             });
             *self.ripple_source.borrow_mut() = Some(src);
+        }
+
+        if let Some(log) = key_log {
+            let area_tick = area.clone();
+            let weak = Rc::downgrade(self);
+            let mut tracker = KeyTracker::new(prefs.recording.keystroke_overlay.show_all_keys);
+            let hold = prefs
+                .recording
+                .keystroke_overlay
+                .display_duration
+                .clamp(0.3, 10.0);
+            let src = glib::timeout_add_local(Duration::from_millis(16), move || {
+                let Some(hud) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if let Some(monitor) = hud.key_monitor.borrow().as_ref() {
+                    for ev in monitor.drain() {
+                        if let Some(text) = tracker.on_event(ev, layout_text_of) {
+                            let mut entries = log.borrow_mut();
+                            entries.insert(
+                                0,
+                                ShownKey {
+                                    text,
+                                    at: Instant::now(),
+                                },
+                            );
+                            entries.truncate(6);
+                        }
+                    }
+                }
+                let busy = {
+                    let mut entries = log.borrow_mut();
+                    let before = entries.len();
+                    entries.retain(|k| k.at.elapsed().as_secs_f64() < hold);
+                    before > 0 || !entries.is_empty()
+                };
+                if busy {
+                    area_tick.queue_draw();
+                }
+                glib::ControlFlow::Continue
+            });
+            *self.key_source.borrow_mut() = Some(src);
         }
 
         coord.retain_window(&win);
@@ -874,6 +1027,21 @@ impl RecordingHud {
             .recording
             .recording_highlight_clicks
             .then(|| Arc::new(Mutex::new(Vec::<LiveClickRipple>::new())));
+
+        // Keystroke overlay: read the keyboards only while this recording runs.
+        if prefs.recording.recording_show_keystrokes {
+            match KeystrokeMonitor::start() {
+                Ok(monitor) => {
+                    *self.key_monitor.borrow_mut() = Some(monitor);
+                    *self.key_log.borrow_mut() = Some(Rc::new(RefCell::new(Vec::new())));
+                }
+                Err(why) => coord.show_toast(
+                    "Keystrokes are not shown",
+                    Some(&format!("The keystroke overlay could not start: {why}.")),
+                    true,
+                ),
+            }
+        }
 
         // Mount border + optional click ripples + strictly-outside docked controls in one
         // click-through overlay window. If no outside margin exists (e.g. full screen), the pill

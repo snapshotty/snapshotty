@@ -412,6 +412,7 @@ impl ConfigurationExporter {
         w.kv_int("ripple_count", i64::from(r.mouse_highlight.ripple_count));
 
         w.section("recording.keystrokes");
+        w.kv_bool("show_all_keys", r.keystroke_overlay.show_all_keys);
         w.kv_float("font_size", r.keystroke_overlay.font_size);
         w.kv_str("position", r.keystroke_overlay.position.raw_value());
         w.kv_float("display_duration", r.keystroke_overlay.display_duration);
@@ -1395,6 +1396,11 @@ impl ConfigurationImporter {
         }
 
         // Keystrokes
+        if let Some(v) = r.get_bool(&["recording", "keystrokes", "show_all_keys"]) {
+            mutations.push(Box::new(move |p| {
+                p.recording.keystroke_overlay.show_all_keys = v
+            }));
+        }
         if let Some(v) = r.get_float(&["recording", "keystrokes", "font_size"]) {
             if (10.0..=48.0).contains(&v) {
                 mutations.push(Box::new(move |p| {

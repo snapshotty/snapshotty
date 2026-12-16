@@ -915,6 +915,9 @@ impl Default for MouseHighlightConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeystrokeOverlayConfig {
+    /// Show every key, including typed text. Off: only shortcuts and navigation keys, so typed
+    /// text and passwords never appear in the video.
+    pub show_all_keys: bool,
     pub font_size: f64,
     pub position: KeystrokeOverlayPosition,
     pub display_duration: f64,
@@ -923,6 +926,7 @@ pub struct KeystrokeOverlayConfig {
 impl Default for KeystrokeOverlayConfig {
     fn default() -> Self {
         Self {
+            show_all_keys: false,
             font_size: 16.0,
             position: KeystrokeOverlayPosition::BottomCenter,
             display_duration: 1.5,

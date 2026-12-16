@@ -6,6 +6,7 @@ pub mod blocking_dialog;
 pub mod design_system;
 pub mod history;
 pub mod ipc;
+pub mod keystrokes;
 pub mod onboarding_ui;
 pub mod overlays;
 pub mod preferences_ui;

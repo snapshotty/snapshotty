@@ -637,6 +637,76 @@ pub fn recording(env: &TabEnv) -> gtk4::Box {
         |p| p.recording.recording_quality,
         |p, v| p.recording.recording_quality = v,
     );
+    let keys_card = k.card(&page, Some("Keystrokes in Recordings"));
+    k.switch_row(
+        &keys_card,
+        "Show keystrokes",
+        Some("Shows shortcuts like Ctrl + Shift + K in the video. Reads your keyboard only while recording; needs the \"input\" user group"),
+        |p| p.recording.recording_show_keystrokes,
+        |p, v| p.recording.recording_show_keystrokes = v,
+    );
+    k.switch_row(
+        &keys_card,
+        "Show every key, including typed text",
+        Some("Off keeps typed text and passwords out of the video. Turn on only for tutorials without secrets"),
+        |p| p.recording.keystroke_overlay.show_all_keys,
+        |p, v| p.recording.keystroke_overlay.show_all_keys = v,
+    );
+    k.dropdown_row(
+        &keys_card,
+        "Position",
+        None,
+        opts(&[
+            (
+                snapshotty_config::KeystrokeOverlayPosition::BottomCenter,
+                "Bottom center",
+            ),
+            (
+                snapshotty_config::KeystrokeOverlayPosition::BottomLeft,
+                "Bottom left",
+            ),
+            (
+                snapshotty_config::KeystrokeOverlayPosition::BottomRight,
+                "Bottom right",
+            ),
+            (
+                snapshotty_config::KeystrokeOverlayPosition::TopCenter,
+                "Top center",
+            ),
+            (
+                snapshotty_config::KeystrokeOverlayPosition::TopLeft,
+                "Top left",
+            ),
+            (
+                snapshotty_config::KeystrokeOverlayPosition::TopRight,
+                "Top right",
+            ),
+        ]),
+        |p| p.recording.keystroke_overlay.position,
+        |p, v| p.recording.keystroke_overlay.position = v,
+    );
+    k.spin_row(
+        &keys_card,
+        "Text size",
+        None,
+        10.0,
+        48.0,
+        2.0,
+        0,
+        |p| p.recording.keystroke_overlay.font_size,
+        |p, v| p.recording.keystroke_overlay.font_size = v,
+    );
+    k.spin_row(
+        &keys_card,
+        "Seconds on screen",
+        None,
+        0.3,
+        10.0,
+        0.1,
+        1,
+        |p| p.recording.keystroke_overlay.display_duration,
+        |p, v| p.recording.keystroke_overlay.display_duration = v,
+    );
     k.dropdown_row(
         &enc_card,
         "Maximum resolution",
