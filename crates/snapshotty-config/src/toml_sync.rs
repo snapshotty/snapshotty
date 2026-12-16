@@ -192,7 +192,7 @@ impl ConfigurationExporter {
         );
 
         w.section("updates");
-        w.kv_bool("check_automatically", prefs.updates.check_automatically);
+        w.kv_bool("check_for_updates", prefs.updates.check_for_updates);
         w.kv_str("channel", prefs.updates.channel.raw_value());
 
         w.section("diagnostics");
@@ -980,8 +980,8 @@ impl ConfigurationImporter {
             r.push_warn("general.allow_code_steps is local-only and ignored during TOML import");
         }
 
-        if let Some(v) = r.get_bool(&["updates", "check_automatically"]) {
-            mutations.push(Box::new(move |p| p.updates.check_automatically = v));
+        if let Some(v) = r.get_bool(&["updates", "check_for_updates"]) {
+            mutations.push(Box::new(move |p| p.updates.check_for_updates = v));
         }
         if let Some(ch) = r.get_str(&["updates", "channel"]) {
             match UpdateChannel::from_toml(&ch) {

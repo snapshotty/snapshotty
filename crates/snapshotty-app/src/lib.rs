@@ -14,4 +14,5 @@ pub mod recovery_ui;
 pub mod state;
 pub mod translation;
 pub mod tray;
+pub mod updates;
 pub mod video_editor_ui;

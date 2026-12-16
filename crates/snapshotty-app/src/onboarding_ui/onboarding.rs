@@ -137,6 +137,29 @@ pub fn present_onboarding(app: &gtk4::Application, ctx: Arc<AppContext>, force: 
     sys_row.append(&cli_btn);
     setup_box.append(&sys_row);
 
+    // 3. Update checks (they contact GitHub, so they start off and the user decides here)
+    let upd_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let upd_lbl = gtk4::Label::new(Some(
+        "Check for new versions once a day (contacts GitHub, nothing else is sent)",
+    ));
+    upd_lbl.set_hexpand(true);
+    upd_lbl.set_xalign(0.0);
+    upd_lbl.set_wrap(true);
+    let upd_sw = gtk4::Switch::builder()
+        .active(ctx.prefs().updates.check_for_updates)
+        .valign(gtk4::Align::Center)
+        .build();
+    {
+        let c = ctx.clone();
+        upd_sw.connect_state_set(move |_, on| {
+            c.update_preferences(|p| p.updates.check_for_updates = on);
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+    upd_row.append(&upd_lbl);
+    upd_row.append(&upd_sw);
+    setup_box.append(&upd_row);
+
     root.append(&setup_box);
 
     let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);

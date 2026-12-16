@@ -1489,15 +1489,23 @@ impl Default for GeneralPreferences {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdatesPreferences {
-    pub check_automatically: bool,
+    /// Ask GitHub once a day whether a newer release exists. Off until the user turns it on: the
+    /// check is a network request.
+    pub check_for_updates: bool,
     pub channel: UpdateChannel,
+    /// When the last check ran (Unix seconds), so it runs at most once a day.
+    pub last_checked_unix: i64,
+    /// The newest version the user was already told about.
+    pub last_notified_version: String,
 }
 
 impl Default for UpdatesPreferences {
     fn default() -> Self {
         Self {
-            check_automatically: true,
+            check_for_updates: false,
             channel: UpdateChannel::Stable,
+            last_checked_unix: 0,
+            last_notified_version: String::new(),
         }
     }
 }

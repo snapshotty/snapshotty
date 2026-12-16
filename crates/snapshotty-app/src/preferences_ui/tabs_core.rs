@@ -116,9 +116,66 @@ pub fn general(env: &TabEnv) -> gtk4::Box {
         |p, path| p.general.export_location = path,
     );
 
+    updates_card(&k, &page);
     settings_file_card(env, &k, &page);
 
     page
+}
+
+/// "Check for updates" (off by default: it contacts GitHub) with a manual "Check now".
+fn updates_card(k: &super::ui_kit::Kit, page: &gtk4::Box) {
+    let card = k.card(page, Some("Updates"));
+    k.switch_row(
+        &card,
+        "Check for updates once a day",
+        Some("Asks GitHub for the newest release. Nothing else is sent. Off by default."),
+        |p| p.updates.check_for_updates,
+        |p, v| p.updates.check_for_updates = v,
+    );
+    k.dropdown_row(
+        &card,
+        "Release channel",
+        Some("Beta also announces pre-releases"),
+        opts(&[
+            (snapshotty_config::UpdateChannel::Stable, "Stable"),
+            (snapshotty_config::UpdateChannel::Beta, "Beta"),
+        ]),
+        |p| p.updates.channel,
+        |p, v| p.updates.channel = v,
+    );
+    let k_now = k.clone();
+    k.button_row(
+        &card,
+        "Check now",
+        Some(concat!("You have version ", env!("CARGO_PKG_VERSION"))),
+        "Check",
+        move |btn| {
+            btn.set_sensitive(false);
+            let channel = k_now.ctx.prefs().updates.channel;
+            let k = k_now.clone();
+            let btn = btn.clone();
+            crate::overlays::common::run_blocking(
+                move || crate::updates::fetch_update(env!("CARGO_PKG_VERSION"), channel),
+                move |res| {
+                    btn.set_sensitive(true);
+                    match res {
+                        Ok(Some(u)) => {
+                            let url = u.url.clone();
+                            confirm(
+                                k.parent_window().as_ref(),
+                                &format!("Snapshotty {} is available", u.version),
+                                &format!("You have {}.", env!("CARGO_PKG_VERSION")),
+                                "View Release",
+                                move || crate::state::AppContext::open_url(&url),
+                            );
+                        }
+                        Ok(None) => k.toast_ok("Snapshotty is up to date"),
+                        Err(e) => k.toast_err(&format!("Could not check for updates: {e}")),
+                    }
+                },
+            );
+        },
+    );
 }
 
 /// Import, export and reset of the settings file, plus the banner shown when `config.toml` was

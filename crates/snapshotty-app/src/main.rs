@@ -225,6 +225,15 @@ fn main() {
             });
         }
 
+        // The daily "is there a newer release" check, only when the user turned it on.
+        {
+            let ctx_up = ctx.clone();
+            run_blocking(
+                move || snapshotty_app::updates::check_if_due(&ctx_up),
+                |()| {},
+            );
+        }
+
         // Footage of a recording that was cut short by a crash or a kill is offered back.
         snapshotty_app::recovery_ui::check_for_stranded_recordings(ctx.clone(), recorder.clone());
 
