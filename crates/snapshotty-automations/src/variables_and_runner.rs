@@ -71,38 +71,6 @@ pub struct AutomationVariables {
 impl AutomationVariables {
     pub const SECRET_PREFIX: &'static str = "{secret:";
 
-    pub const PAYLOAD_TOKENS: [&'static str; 12] = [
-        "{link}",
-        "{text}",
-        "{file.name}",
-        "{file.basename}",
-        "{file.ext}",
-        "{file.path}",
-        "{width}",
-        "{height}",
-        "{saved.path}",
-        "{saved.relativePath}",
-        "{saved.relativeURL}",
-        "{automation}",
-    ];
-
-    pub const CONTEXT_TOKENS: [&'static str; 5] = [
-        "{app.name}",
-        "{app.bundleID}",
-        "{window.title}",
-        "{capture.mode}",
-        "{invocation}",
-    ];
-
-    pub const NAMING_TOKENS: [&'static str; 6] = [
-        "{date}",
-        "{time}",
-        "{datetime}",
-        "{appName}",
-        "{windowTitle}",
-        "{timestamp}",
-    ];
-
     #[allow(clippy::too_many_arguments)]
     pub fn new(values: BTreeMap<String, String>) -> Self {
         Self { values }
@@ -505,14 +473,6 @@ impl AutomationInput {
             files,
             is_already_in_history,
             source_quick_access_item_id: None,
-        }
-    }
-
-    pub fn from_quick_access(files: Vec<PathBuf>, item_id: Uuid) -> Self {
-        Self {
-            files,
-            is_already_in_history: true,
-            source_quick_access_item_id: Some(item_id),
         }
     }
 }
@@ -2329,10 +2289,6 @@ impl AutomationRunner {
         }
     }
 
-    pub fn has_running_runs(&self) -> bool {
-        !self.cancel_flags.lock().unwrap().is_empty()
-    }
-
     // --- Capture-Sourced Lifecycle (`begin` / `note_capture_context` / `complete` / `abandon`) ---
 
     pub fn begin(
@@ -2385,21 +2341,6 @@ impl AutomationRunner {
         {
             cb(AutomationLaunchOutcome::Cancelled);
         }
-    }
-
-    pub fn save_to_export_override(&self, routing: PostCaptureRouting) -> Option<bool> {
-        let PostCaptureRouting::Automation { run_id } = routing else {
-            return None;
-        };
-        self.pending_runs
-            .lock()
-            .unwrap()
-            .get(&run_id)
-            .and_then(|p| {
-                p.automation
-                    .capture_spec()
-                    .map(|s| s.save_to_export_directory)
-            })
     }
 
     pub fn pending_automation(&self, routing: PostCaptureRouting) -> Option<Automation> {
@@ -4612,59 +4553,6 @@ impl PostCaptureActionHandler {
             });
         }
         all
-    }
-
-    /// Runs the standard post-capture flow for a screenshot (`routing == Standard`),
-    /// or completes an automation-routed capture (`routing == Automation`).
-    pub fn handle_screenshot_capture(
-        &self,
-        store: &AutomationStore,
-        path: &Path,
-        pin_to_screen: bool,
-        routing: PostCaptureRouting,
-        env_override: Option<&dyn AutomationRunEnvironment>,
-    ) -> Option<AutomationRunResult> {
-        self.runner
-            .origin_tracker()
-            .mark_written(std::slice::from_ref(&path.to_path_buf()));
-        match routing {
-            PostCaptureRouting::Automation { run_id } => {
-                self.runner.complete(run_id, &[path.to_path_buf()])
-            }
-            PostCaptureRouting::CaptureToolbar { .. } => None,
-            PostCaptureRouting::Standard => {
-                let default_auto = store.default_automation(AfterCaptureType::Screenshot);
-                self.runner.run_default(
-                    &default_auto,
-                    AfterCaptureType::Screenshot,
-                    &[path.to_path_buf()],
-                    pin_to_screen,
-                    false,
-                    env_override,
-                )
-            }
-        }
-    }
-
-    pub fn handle_video_capture(
-        &self,
-        store: &AutomationStore,
-        path: &Path,
-        skip_quick_access: bool,
-        env_override: Option<&dyn AutomationRunEnvironment>,
-    ) -> Option<AutomationRunResult> {
-        self.runner
-            .origin_tracker()
-            .mark_written(std::slice::from_ref(&path.to_path_buf()));
-        let default_auto = store.default_automation(AfterCaptureType::Recording);
-        self.runner.run_default(
-            &default_auto,
-            AfterCaptureType::Recording,
-            &[path.to_path_buf()],
-            false,
-            skip_quick_access,
-            env_override,
-        )
     }
 
     /// Reference legacy matrix executor used when no default automation is injected and for side-by-side tests.

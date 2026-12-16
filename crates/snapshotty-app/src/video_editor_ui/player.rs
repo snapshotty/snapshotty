@@ -108,14 +108,6 @@ impl RenderedFrame {
             timeline_time,
         }
     }
-
-    pub fn to_rgba(&self) -> Option<RgbaImage> {
-        let mut raw = Vec::with_capacity(self.bgra.len());
-        for px in self.bgra.as_chunks::<4>().0 {
-            raw.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-        }
-        RgbaImage::from_raw(self.width as u32, self.height as u32, raw)
-    }
 }
 
 // =============================================================================
@@ -614,16 +606,6 @@ impl PreviewEngine {
         }
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.shared.busy.load(Ordering::SeqCst)
-            || self
-                .shared
-                .slot
-                .lock()
-                .map(|s| s.job.is_some())
-                .unwrap_or(false)
-    }
-
     /// Converts a newly finished frame into a Cairo surface. Returns `true` when the view changed.
     pub fn poll(&self) -> bool {
         let version = self.shared.version.load(Ordering::SeqCst);
@@ -661,25 +643,6 @@ impl PreviewEngine {
 
     pub fn frame_size(&self) -> (i32, i32) {
         self.last_frame_size.get()
-    }
-
-    /// JPEG bytes of the current preview frame (for vision-capable AI providers).
-    pub fn current_jpeg(&self) -> Option<Vec<u8>> {
-        let guard = self.last_rgba_bytes.borrow();
-        let (w, h, bgra) = guard.as_ref()?;
-        let frame = RenderedFrame {
-            seq: 0,
-            width: *w,
-            height: *h,
-            stride: *w * 4,
-            bgra: bgra.clone(),
-            timeline_time: 0.0,
-        };
-        let img = frame.to_rgba()?;
-        snapshotty_agent::AgentToolImage::encode_rgba_jpeg_bytes(
-            &img,
-            snapshotty_agent::AgentToolImage::MAX_LONG_EDGE,
-        )
     }
 }
 

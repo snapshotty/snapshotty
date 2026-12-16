@@ -11,8 +11,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use snapshotty_config::{AnnotatePreferences, CustomOcrModel};
 use snapshotty_proto::{
-    AGENT_SESSION_ENV_KEY, AgentCallParams, AgentCallResult, AgentImage, AgentToolDescriptor,
-    AgentToolList, AgentToolsParams, CliError, CliErrorCode,
+    AgentCallParams, AgentCallResult, AgentImage, AgentToolDescriptor, AgentToolList,
+    AgentToolsParams, CliError, CliErrorCode,
 };
 use uuid::Uuid;
 
@@ -42,14 +42,6 @@ impl AgentSurface {
 
     pub fn allows_agent_canvas_changes(self) -> bool {
         matches!(self, Self::Annotate)
-    }
-
-    pub fn default_consent_scope(self) -> ConsentScope {
-        match self {
-            Self::Annotate | Self::InlineAnnotate => ConsentScope::Annotate,
-            Self::VideoEditor => ConsentScope::VideoMedia,
-            Self::AutomationDescribe => ConsentScope::Automation,
-        }
     }
 
     pub fn instructions(self) -> &'static str {
@@ -468,7 +460,6 @@ pub struct AgentReplyFormatter;
 
 impl AgentReplyFormatter {
     pub const MAX_FULL_CHARS: usize = 2000;
-    pub const MAX_ONE_LINE_CHARS: usize = 160;
 
     pub fn full(raw: &str) -> String {
         let trimmed = raw.trim();
@@ -476,36 +467,6 @@ impl AgentReplyFormatter {
             return trimmed.to_string();
         }
         let mut out: String = trimmed.chars().take(Self::MAX_FULL_CHARS - 1).collect();
-        out.push('…');
-        out
-    }
-
-    pub fn one_line(raw: &str) -> String {
-        let mut cleaned_parts = Vec::new();
-        for line in raw.lines() {
-            let mut l = line.trim();
-            while let Some(rest) = l.strip_prefix('#') {
-                l = rest.trim_start();
-            }
-            if let Some(rest) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
-                l = rest.trim_start();
-            }
-            if !l.is_empty() {
-                cleaned_parts.push(l);
-            }
-        }
-        let collapsed = cleaned_parts
-            .join(" ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if collapsed.chars().count() <= Self::MAX_ONE_LINE_CHARS {
-            return collapsed;
-        }
-        let mut out: String = collapsed
-            .chars()
-            .take(Self::MAX_ONE_LINE_CHARS - 1)
-            .collect();
         out.push('…');
         out
     }
@@ -553,10 +514,6 @@ impl AgentBridgeSessionGuard {
         &self.token
     }
 
-    pub fn env_pair(&self) -> (&'static str, &str) {
-        (AGENT_SESSION_ENV_KEY, &self.token)
-    }
-
     pub fn close(self) {
         self.bridge.close_session(&self.token);
     }
@@ -569,7 +526,6 @@ impl Drop for AgentBridgeSessionGuard {
 }
 
 impl AgentBridge {
-    pub const SESSION_ENV_KEY: &'static str = AGENT_SESSION_ENV_KEY;
     pub const NOT_AUTHORIZED_MESSAGE: &'static str = "This Snapshotty AI session has ended";
 
     pub fn new() -> Self {
@@ -669,13 +625,6 @@ impl AgentBridge {
         let before = guard.len();
         guard.retain(|_, session| session.window_id != Some(window_id));
         before.saturating_sub(guard.len())
-    }
-
-    /// Immediately invalidates all active sessions.
-    pub fn close_all_sessions(&self) {
-        if let Ok(mut guard) = self.sessions.lock() {
-            guard.clear();
-        }
     }
 
     /// Handles `agent.tools` requests for the MCP bridge.
@@ -1078,23 +1027,6 @@ impl AgentRemoteConsent {
         let key = Self::scoped_key(destination_id, scope);
         self.consented_keys.insert(key.clone());
         key
-    }
-
-    pub fn revoke(&mut self, destination: &AgentRemoteDestination, scope: ConsentScope) -> bool {
-        self.revoke_id(&destination.id, scope)
-    }
-
-    pub fn revoke_id(&mut self, destination_id: &str, scope: ConsentScope) -> bool {
-        let key = Self::scoped_key(destination_id, scope);
-        let mut removed = self.consented_keys.remove(&key);
-        if scope == ConsentScope::Annotate {
-            let base = destination_id
-                .trim()
-                .split_once('#')
-                .map_or_else(|| destination_id.trim(), |(prefix, _)| prefix);
-            removed |= self.consented_keys.remove(base);
-        }
-        removed
     }
 
     pub fn clear(&mut self) {

@@ -1393,13 +1393,13 @@ impl AreaCaptureSession {
         }
         // No selection: repeat the last area, otherwise capture the full display under the pointer.
         let bounds = self.bounds();
-        let rect = match self.prefs.capture.screenshot_last_area_rect {
-            Some(r)
-                if bounds.intersection(r).is_some()
-                    && self.opts.purpose == AreaPurpose::Screenshot =>
-            {
-                r.clamped_inside(bounds)
-            }
+        let last_area = match self.opts.purpose {
+            AreaPurpose::Screenshot => self.prefs.capture.screenshot_last_area_rect,
+            AreaPurpose::Recording { .. } => self.prefs.recording.recording_last_area_rect,
+            _ => None,
+        };
+        let rect = match last_area {
+            Some(r) if bounds.intersection(r).is_some() => r.clamped_inside(bounds),
             _ => {
                 let p = self.state.borrow().pointer;
                 self.monitor_rect_at(p)

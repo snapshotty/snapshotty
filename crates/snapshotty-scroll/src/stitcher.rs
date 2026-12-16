@@ -136,10 +136,6 @@ impl RasterImage {
             .copy_from_slice(&self.pixels[src_start..src_start + byte_len]);
     }
 
-    fn make_rgba_image(&self) -> Option<RgbaImage> {
-        RgbaImage::from_raw(self.width as u32, self.height as u32, self.pixels.clone())
-    }
-
     fn make_luma_plane(&self) -> LumaPlane {
         LumaPlane::from_rgba(&self.pixels, self.width, self.height, self.bytes_per_row)
     }
@@ -286,10 +282,6 @@ impl ScrollingCaptureStitcher {
         self.accepted_frame_count
     }
 
-    pub fn content_slice_count(&self) -> usize {
-        self.content_slices.len()
-    }
-
     pub fn sticky_edges(&self) -> StickyEdges {
         StickyEdges::new(self.header_height, self.footer_height)
     }
@@ -310,10 +302,6 @@ impl ScrollingCaptureStitcher {
             .height
             .saturating_sub(self.header_height + self.footer_height);
         self.edge_dimming.edge_clearance(usable)
-    }
-
-    pub fn last_accepted_image(&self) -> Option<RgbaImage> {
-        self.last_raster.as_ref().and_then(|r| r.make_rgba_image())
     }
 
     pub fn output_height(&self) -> u32 {

@@ -68,10 +68,6 @@ impl SnapshottyPaths {
         self.captures_dir().join("AutomationRuns")
     }
 
-    pub fn annotate_drag_dir(&self) -> PathBuf {
-        self.captures_dir().join("AnnotateDrag")
-    }
-
     pub fn pin_drags_dir(&self) -> PathBuf {
         self.captures_dir().join("PinDrags")
     }

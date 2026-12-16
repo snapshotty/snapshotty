@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
-use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,7 +48,6 @@ pub struct SpeedSegment {
 }
 
 impl SpeedSegment {
-    pub const PRESETS: [f64; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
     pub const MIN_RATE: f64 = 0.25;
     pub const MAX_RATE: f64 = 8.0;
     pub const DEFAULT_RATE: f64 = 2.0;
@@ -174,10 +172,6 @@ impl VideoEditorMotionBlurSettings {
             0.0
         }
     }
-
-    pub fn has_active_blur(&self) -> bool {
-        self.effective_camera_strength() > 0.001 || self.effective_cursor_strength() > 0.001
-    }
 }
 
 /// Normalized top-left UV viewport sample inside the camera shutter exposure window.
@@ -230,13 +224,6 @@ pub struct DirectionalBlurTap {
     pub dx: f64,
     pub dy: f64,
     pub weight: f64,
-}
-
-/// Instantaneous cursor velocity motion-blur vector.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CursorMotionVector {
-    pub radius_px: f64,
-    pub angle_radians: f64,
 }
 
 /// Physical shutter-angle and directional velocity blur engine for camera zooms/pans and cursor flicks.
@@ -585,41 +572,6 @@ impl MotionBlurEngine {
         RgbaImage::from_raw(w, h, out).unwrap_or_else(|| src.clone())
     }
 
-    pub fn cursor_motion_vector(
-        velocity_norm_per_sec: Point,
-        frame_duration: f64,
-        frame_size: Size,
-        settings: &VideoEditorMotionBlurSettings,
-    ) -> Option<CursorMotionVector> {
-        let strength = settings.effective_cursor_strength();
-        if strength <= 0.001 || frame_size.width <= 1.0 || frame_size.height <= 1.0 {
-            return None;
-        }
-        let dt = frame_duration.clamp(1.0 / 120.0, 1.0 / 15.0);
-        let dx_px = velocity_norm_per_sec.x * frame_size.width * dt;
-        let dy_px = velocity_norm_per_sec.y * frame_size.height * dt;
-        let speed_px = dx_px.hypot(dy_px);
-
-        let res_scale =
-            (frame_size.width.min(frame_size.height) / Self::REFERENCE_DIMENSION).max(0.5);
-        let threshold = Self::CURSOR_DEAD_ZONE_PX * res_scale;
-        if speed_px <= threshold {
-            return None;
-        }
-
-        let raw_radius = (speed_px - threshold) * strength * 0.42;
-        let max_radius = 15.0 * res_scale;
-        let radius = max_radius * (raw_radius / max_radius).tanh();
-        if radius <= 0.35 {
-            return None;
-        }
-
-        Some(CursorMotionVector {
-            radius_px: radius,
-            angle_radians: dy_px.atan2(dx_px),
-        })
-    }
-
     /// Sub-frame positions and raised-cosine weights along the cursor's curved path.
     pub fn cursor_shutter_taps(
         source_time: f64,
@@ -911,7 +863,6 @@ pub struct VideoEditorCursorResolver {
     pub settings: VideoEditorCursorSettings,
     pub capture: RecordingCursorCapture,
     pub samples: Vec<MouseSample>,
-    raw_samples: Vec<MouseSample>,
     activity_times: Vec<f64>,
 }
 
@@ -965,27 +916,8 @@ impl VideoEditorCursorResolver {
             settings: clamped_settings,
             capture,
             samples: smoothed,
-            raw_samples,
-            activity_times: activity,
-        }
-    }
 
-    pub fn updating_settings(&self, new_settings: VideoEditorCursorSettings) -> Self {
-        let clamped = new_settings.clamped();
-        let smoothed = if (clamped.smoothing - self.settings.smoothing).abs() <= 1e-9 {
-            self.samples.clone()
-        } else {
-            Self::smooth(
-                &self.raw_samples,
-                clamped.smoothing * Self::MAX_SMOOTHING_TAU,
-            )
-        };
-        Self {
-            settings: clamped,
-            capture: self.capture.clone(),
-            samples: smoothed,
-            raw_samples: self.raw_samples.clone(),
-            activity_times: self.activity_times.clone(),
+            activity_times: activity,
         }
     }
 
@@ -1544,47 +1476,6 @@ impl ClickSoundSynthesizer {
         }
         lane
     }
-
-    /// Encodes a mono 48kHz 16-bit PCM RIFF WAV byte buffer.
-    pub fn encode_wav_bytes(times: &[f64], duration: f64, volume: f64) -> Vec<u8> {
-        let samples = Self::synthesize_mono_samples(times, duration, volume);
-        encode_pcm_s16le_wav_mono(&samples, Self::SAMPLE_RATE)
-    }
-
-    pub fn write_wav_lane(times: &[f64], duration: f64, volume: f64, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let wav = Self::encode_wav_bytes(times, duration, volume);
-        std::fs::write(path, wav)
-            .with_context(|| format!("failed to write click WAV lane to {}", path.display()))
-    }
-}
-
-pub(crate) fn encode_pcm_s16le_wav_mono(samples: &[f32], sample_rate: u32) -> Vec<u8> {
-    let data_bytes_len = (samples.len() * 2) as u32;
-    let riff_len = 36u32.saturating_add(data_bytes_len);
-    let byte_rate = sample_rate * 2;
-    let mut out = Vec::with_capacity(44 + samples.len() * 2);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&riff_len.to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // 1 channel
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes()); // block align
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes_len.to_le_bytes());
-    for &s in samples {
-        let i = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        out.extend_from_slice(&i.to_le_bytes());
-    }
-    out
 }
 
 // =============================================================================
@@ -2156,7 +2047,6 @@ impl Default for VideoEditorCaptionSettings {
 
 impl VideoEditorCaptionSettings {
     pub const TEXT_SIZE_RANGE: RangeInclusive<f64> = 0.025..=0.10;
-    pub const MARGIN_RANGE: RangeInclusive<f64> = 0.0..=0.25;
     pub const OUTLINE_OPACITY_THRESHOLD: f64 = 0.20;
     pub const FAST_SPEED_THRESHOLD: f64 = 2.0;
 
@@ -2293,110 +2183,6 @@ impl CaptionLineBreaker {
             }
         }
         tokens
-    }
-
-    /// Groups timed [`TranscriptWord`]s into `42 chars x 2 lines` [`CaptionSegment`]s.
-    pub fn segment_words(
-        words: &[TranscriptWord],
-        max_chars_per_line: usize,
-        max_lines: usize,
-    ) -> Vec<CaptionSegment> {
-        let max_chars = (max_chars_per_line.max(1)) * (max_lines.max(1));
-        let min_duration = 1.0_f64;
-        let max_duration = 6.0_f64;
-        let pause_break = 0.6_f64;
-
-        let mut cleaned: Vec<TranscriptWord> = words
-            .iter()
-            .filter_map(|w| {
-                let t = w.text.trim();
-                (!t.is_empty()).then(|| TranscriptWord {
-                    start: w.start,
-                    duration: w.duration.max(0.0),
-                    text: t.to_string(),
-                })
-            })
-            .collect();
-        cleaned.sort_by(|a, b| a.start.total_cmp(&b.start));
-
-        let mut split_words = Vec::new();
-        for w in cleaned {
-            let chars: Vec<char> = w.text.chars().collect();
-            if chars.len() <= max_chars {
-                split_words.push(w);
-            } else {
-                let mut offset = 0.0;
-                for chunk in chars.chunks(max_chars) {
-                    let piece: String = chunk.iter().collect();
-                    let share = w.duration * (chunk.len() as f64) / (chars.len() as f64);
-                    split_words.push(TranscriptWord {
-                        start: w.start + offset,
-                        duration: share,
-                        text: piece,
-                    });
-                    offset += share;
-                }
-            }
-        }
-
-        let mut segments: Vec<CaptionSegment> = Vec::new();
-        let mut current: Vec<TranscriptWord> = Vec::new();
-
-        let flush = |buf: &mut Vec<TranscriptWord>, out: &mut Vec<CaptionSegment>| {
-            if let (Some(first), Some(last)) = (buf.first(), buf.last()) {
-                let refs: Vec<&str> = buf.iter().map(|w| w.text.as_str()).collect();
-                out.push(CaptionSegment::new(
-                    first.start,
-                    last.end().max(first.start),
-                    Self::join_parts(&refs),
-                ));
-            }
-            buf.clear();
-        };
-
-        for word in split_words {
-            if let (Some(first), Some(last)) = (current.first(), current.last()) {
-                let mut refs: Vec<&str> = current.iter().map(|w| w.text.as_str()).collect();
-                let current_joined = Self::join_parts(&refs);
-                refs.push(&word.text);
-                let next_joined = Self::join_parts(&refs);
-
-                let ends_sentence = last
-                    .text
-                    .chars()
-                    .last()
-                    .is_some_and(|c| ".?!。？！…".contains(c))
-                    && last.end() - first.start >= min_duration;
-                let ends_clause = last
-                    .text
-                    .chars()
-                    .last()
-                    .is_some_and(|c| ",;:，、；：".contains(c))
-                    && current_joined.chars().count() >= max_chars_per_line;
-
-                if word.start - last.end() > pause_break
-                    || next_joined.chars().count() > max_chars
-                    || word.end() - first.start > max_duration
-                    || ends_sentence
-                    || ends_clause
-                {
-                    flush(&mut current, &mut segments);
-                }
-            }
-            current.push(word);
-        }
-        flush(&mut current, &mut segments);
-
-        for i in 0..segments.len() {
-            let next_start = segments
-                .get(i + 1)
-                .map_or(f64::INFINITY, |next| next.start_source);
-            let wanted = (segments[i].start_source + min_duration).min(next_start);
-            if segments[i].end_source < wanted {
-                segments[i].end_source = wanted;
-            }
-        }
-        segments
     }
 }
 
@@ -2838,7 +2624,6 @@ pub struct CaptionRenderer {
 }
 
 impl CaptionRenderer {
-    pub const REFERENCE_HEIGHT: f64 = 1080.0;
     pub const MAX_WIDTH_FRACTION: f64 = 0.92;
 
     pub fn new() -> Self {
@@ -3016,17 +2801,6 @@ impl CaptionRenderer {
 pub struct SubtitleWriter;
 
 impl SubtitleWriter {
-    pub fn cues_from_source(segments: &[CaptionSegment]) -> Vec<SubtitleCue> {
-        segments
-            .iter()
-            .map(|s| SubtitleCue {
-                start: s.start_source,
-                end: s.end_source,
-                text: s.text.clone(),
-            })
-            .collect()
-    }
-
     pub fn srt(cues: &[SubtitleCue], max_chars_per_line: usize) -> String {
         let usable = Self::usable(cues);
         if usable.is_empty() {
@@ -3065,18 +2839,6 @@ impl SubtitleWriter {
             })
             .collect();
         format!("WEBVTT\n\n{}\n", blocks.join("\n\n"))
-    }
-
-    pub fn write_srt(cues: &[SubtitleCue], max_chars_per_line: usize, path: &Path) -> Result<()> {
-        let mut f = std::fs::File::create(path)?;
-        f.write_all(Self::srt(cues, max_chars_per_line).as_bytes())?;
-        Ok(())
-    }
-
-    pub fn write_vtt(cues: &[SubtitleCue], max_chars_per_line: usize, path: &Path) -> Result<()> {
-        let mut f = std::fs::File::create(path)?;
-        f.write_all(Self::vtt(cues, max_chars_per_line).as_bytes())?;
-        Ok(())
     }
 
     pub fn timestamp(seconds: f64, ms_separator: &str) -> String {

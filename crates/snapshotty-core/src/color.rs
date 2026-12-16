@@ -88,13 +88,6 @@ impl Color {
         0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
     }
 
-    pub fn contrast_ratio(self, other: Self) -> f64 {
-        let l1 = self.relative_luminance();
-        let l2 = other.relative_luminance();
-        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     pub fn to_hex(self) -> String {
         let (r, g, b, _) = self.to_u8();
         format!("#{r:02X}{g:02X}{b:02X}")

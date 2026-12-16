@@ -249,31 +249,6 @@ fn read_exact_or_eof(reader: &mut impl Read, mut buf: &mut [u8]) -> Result<bool>
 pub struct VideoEditorExporter;
 
 impl VideoEditorExporter {
-    /// Generates a non-colliding `_trimmed.<ext>` (or `_resized.gif`) copy path alongside `original_path`.
-    pub fn generate_copy_path(original_path: &Path, is_gif: bool) -> PathBuf {
-        let parent = original_path.parent().unwrap_or_else(|| Path::new("."));
-        let stem = original_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("video");
-        let ext = if is_gif {
-            "gif"
-        } else {
-            original_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("mp4")
-        };
-        let suffix = if is_gif { "resized" } else { "trimmed" };
-        let mut candidate = parent.join(format!("{stem}_{suffix}.{ext}"));
-        let mut counter = 1u32;
-        while candidate.exists() {
-            candidate = parent.join(format!("{stem}_{suffix}_{counter}.{ext}"));
-            counter += 1;
-        }
-        candidate
-    }
-
     /// Exports `state` in place to `state.original_path`, preserving the unrendered original
     /// source snapshot and recipe inside `session_store` so reopening edits the clean master.
     pub fn save_in_place_with_session(

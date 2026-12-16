@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use snapshotty_core::{
-    AppLanguage, CaptureOutputNaming, Color, ColorPickerFormat, Point, Rect, SnapshottyPaths,
+    AppLanguage, CaptureOutputNaming, Color, ColorPickerFormat, Rect, SnapshottyPaths,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -878,34 +878,6 @@ impl KeystrokeOverlayPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum AnnotationShortcutModifier {
-    #[default]
-    Shift,
-    Control,
-    Option,
-}
-
-impl AnnotationShortcutModifier {
-    pub fn raw_value(self) -> &'static str {
-        match self {
-            Self::Shift => "shift",
-            Self::Control => "control",
-            Self::Option => "option",
-        }
-    }
-
-    pub fn from_toml(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "shift" => Some(Self::Shift),
-            "control" | "ctrl" => Some(Self::Control),
-            "option" | "alt" => Some(Self::Option),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MouseHighlightConfig {
@@ -1102,34 +1074,6 @@ impl QuickAccessActionSlot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub enum HistoryPanelPosition {
-    #[default]
-    TopCenter,
-    BottomCenter,
-    Center,
-}
-
-impl HistoryPanelPosition {
-    pub fn raw_value(self) -> &'static str {
-        match self {
-            Self::TopCenter => "topCenter",
-            Self::BottomCenter => "bottomCenter",
-            Self::Center => "center",
-        }
-    }
-
-    pub fn from_toml(s: &str) -> Option<Self> {
-        match s.trim() {
-            "topCenter" => Some(Self::TopCenter),
-            "bottomCenter" => Some(Self::BottomCenter),
-            "center" => Some(Self::Center),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
 pub enum HistoryBackgroundStyle {
     #[default]
     Hud,
@@ -1240,7 +1184,6 @@ impl Default for MagnifierStyle {
 #[serde(default)]
 pub struct StampPreferences {
     pub current: String,
-    pub recents: Vec<String>,
     pub size: f64,
     pub opacity: f64,
     pub is_sticker_style: bool,
@@ -1250,7 +1193,6 @@ impl Default for StampPreferences {
     fn default() -> Self {
         Self {
             current: "sticker:approved".to_string(),
-            recents: Vec::new(),
             size: 120.0,
             opacity: 1.0,
             is_sticker_style: true,
@@ -1375,34 +1317,6 @@ impl CloudShareLinkStyle {
         match s.trim() {
             "descriptive" => Some(Self::Descriptive),
             "short" => Some(Self::Short),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum CloudUploadFloatingPosition {
-    Top,
-    #[default]
-    Center,
-    Bottom,
-}
-
-impl CloudUploadFloatingPosition {
-    pub fn raw_value(self) -> &'static str {
-        match self {
-            Self::Top => "top",
-            Self::Center => "center",
-            Self::Bottom => "bottom",
-        }
-    }
-
-    pub fn from_toml(s: &str) -> Option<Self> {
-        match s.trim() {
-            "top" => Some(Self::Top),
-            "center" => Some(Self::Center),
-            "bottom" => Some(Self::Bottom),
             _ => None,
         }
     }
@@ -1541,7 +1455,6 @@ pub struct GeneralPreferences {
     pub start_at_login: bool,
     pub export_location: String,
     pub onboarding_completed: bool,
-    pub sponsor_prompt_seen: bool,
     pub diagnostics_enabled: bool,
     pub diagnostics_retention_days: u32,
     /// Explicit local-only opt-in to run shell/code automation steps (never imported from config.toml).
@@ -1565,7 +1478,6 @@ impl Default for GeneralPreferences {
                 .to_string_lossy()
                 .into_owned(),
             onboarding_completed: false,
-            sponsor_prompt_seen: false,
             diagnostics_enabled: true,
             diagnostics_retention_days: 3,
             allow_code_steps: false,
@@ -1578,7 +1490,6 @@ impl Default for GeneralPreferences {
 #[serde(default)]
 pub struct UpdatesPreferences {
     pub check_automatically: bool,
-    pub download_automatically: bool,
     pub channel: UpdateChannel,
 }
 
@@ -1586,7 +1497,6 @@ impl Default for UpdatesPreferences {
     fn default() -> Self {
         Self {
             check_automatically: true,
-            download_automatically: false,
             channel: UpdateChannel::Stable,
         }
     }
@@ -1643,7 +1553,6 @@ impl MenuBarPreferences {
 #[serde(default)]
 pub struct CapturePreferences {
     pub hide_desktop_icons: bool,
-    pub hide_desktop_widgets: bool,
     pub screenshot_template: String,
     pub recording_template: String,
     pub screenshot_format: ImageFormatOption,
@@ -1651,7 +1560,6 @@ pub struct CapturePreferences {
     pub screenshot_include_own_app: bool,
     pub screenshot_show_cursor: bool,
     pub freeze_area: bool,
-    pub live_passthrough: bool,
     pub delayed_capture_seconds: u32,
     pub show_selection_area_overlay: bool,
     pub reverse_magnifier_zoom_direction: bool,
@@ -1664,11 +1572,7 @@ pub struct CapturePreferences {
     pub screen_ruler_edge_tolerance: u8,
     pub screen_ruler_unit: MeasureUnit,
     pub color_picker_copy_format: ColorPickerFormat,
-    pub color_picker_recent_colors: Vec<String>,
-    pub color_picker_loupe_cell_size_idx: usize,
-    pub color_picker_loupe_diameter_idx: usize,
     pub screenshot_last_area_rect: Option<Rect>,
-    pub screenshot_default_canvas_preset_id: Option<String>,
     pub after_capture: AfterCaptureMatrix,
     pub toolbar: CaptureToolbarConfig,
 }
@@ -1677,7 +1581,6 @@ impl Default for CapturePreferences {
     fn default() -> Self {
         Self {
             hide_desktop_icons: false,
-            hide_desktop_widgets: false,
             screenshot_template: CaptureOutputNaming::DEFAULT_SCREENSHOT_TEMPLATE.to_string(),
             recording_template: CaptureOutputNaming::DEFAULT_RECORDING_TEMPLATE.to_string(),
             screenshot_format: ImageFormatOption::Png,
@@ -1685,7 +1588,6 @@ impl Default for CapturePreferences {
             screenshot_include_own_app: false,
             screenshot_show_cursor: false,
             freeze_area: false,
-            live_passthrough: false,
             delayed_capture_seconds: 3,
             show_selection_area_overlay: true,
             reverse_magnifier_zoom_direction: false,
@@ -1698,11 +1600,7 @@ impl Default for CapturePreferences {
             screen_ruler_edge_tolerance: 3,
             screen_ruler_unit: MeasureUnit::Points,
             color_picker_copy_format: ColorPickerFormat::Hex,
-            color_picker_recent_colors: Vec::new(),
-            color_picker_loupe_cell_size_idx: 0,
-            color_picker_loupe_diameter_idx: 0,
             screenshot_last_area_rect: None,
-            screenshot_default_canvas_preset_id: None,
             after_capture: AfterCaptureMatrix::default(),
             toolbar: CaptureToolbarConfig::default(),
         }
@@ -1746,25 +1644,19 @@ pub struct RecordingPreferences {
     pub recording_capture_audio: bool,
     pub recording_capture_microphone: bool,
     pub recording_microphone_device_id: String,
-    pub recording_include_own_app: bool,
     pub recording_show_cursor: bool,
     pub recording_studio_mode: bool,
     pub recording_dim_non_selected_area: bool,
     pub recording_show_area_border: bool,
-    pub recording_remember_last_area: bool,
     pub recording_last_area_rect: Option<Rect>,
     pub recording_hover_bar_visible: bool,
-    pub recording_hover_bar_origin: Option<Point>,
     pub recording_show_time_on_menu_bar: bool,
     pub recording_highlight_clicks: bool,
     pub mouse_highlight: MouseHighlightConfig,
     pub recording_show_keystrokes: bool,
     pub keystroke_overlay: KeystrokeOverlayConfig,
-    pub recording_annotation_modifier: AnnotationShortcutModifier,
-    pub recording_annotation_hold_duration: f64,
     pub recording_output_mode: RecordingOutputMode,
     pub video_editor_zoom_transition_duration: f64,
-    pub video_editor_caption_language: Option<String>,
     pub video_editor_ai_layout: VideoEditorAiLayout,
     pub record_camera: bool,
     pub camera_device_id: String,
@@ -1784,25 +1676,19 @@ impl Default for RecordingPreferences {
             recording_capture_audio: true,
             recording_capture_microphone: false,
             recording_microphone_device_id: String::new(),
-            recording_include_own_app: false,
             recording_show_cursor: true,
             recording_studio_mode: false,
             recording_dim_non_selected_area: true,
             recording_show_area_border: true,
-            recording_remember_last_area: true,
             recording_last_area_rect: None,
             recording_hover_bar_visible: true,
-            recording_hover_bar_origin: None,
             recording_show_time_on_menu_bar: true,
             recording_highlight_clicks: false,
             mouse_highlight: MouseHighlightConfig::default(),
             recording_show_keystrokes: false,
             keystroke_overlay: KeystrokeOverlayConfig::default(),
-            recording_annotation_modifier: AnnotationShortcutModifier::Shift,
-            recording_annotation_hold_duration: 0.3,
             recording_output_mode: RecordingOutputMode::Video,
             video_editor_zoom_transition_duration: 0.4,
-            video_editor_caption_language: None,
             video_editor_ai_layout: VideoEditorAiLayout::Sidebar,
             record_camera: false,
             camera_device_id: String::new(),
@@ -1835,7 +1721,6 @@ pub struct QuickAccessPreferences {
     pub swipe_right_action: Option<QuickAccessActionKind>,
     pub hide_card_when_window_open: bool,
     pub animation_style: QuickAccessAnimationStyle,
-    pub actions_order: Vec<QuickAccessActionKind>,
     pub enabled_actions: BTreeSet<QuickAccessActionKind>,
     pub slot_assignments: BTreeMap<QuickAccessActionSlot, QuickAccessActionKind>,
     pub open_editor_shortcut: Option<ShortcutConfig>,
@@ -1864,7 +1749,6 @@ impl Default for QuickAccessPreferences {
             swipe_right_action: Some(QuickAccessActionKind::Dismiss),
             hide_card_when_window_open: true,
             animation_style: QuickAccessAnimationStyle::Slide,
-            actions_order: QuickAccessActionKind::ALL.to_vec(),
             enabled_actions: QuickAccessActionKind::ALL.into_iter().collect(),
             slot_assignments: QuickAccessActionSlot::default_assignments(),
             open_editor_shortcut: Some(ShortcutConfig::new("Return", ModifierMask::CONTROL)),
@@ -1883,11 +1767,6 @@ pub struct HistoryPreferences {
     pub enabled: bool,
     pub retention_days: u32,
     pub max_count: u32,
-    pub floating_enabled: bool,
-    pub floating_position: HistoryPanelPosition,
-    pub floating_scale: f64,
-    pub floating_max_displayed_items: u32,
-    pub floating_auto_clear_days: u32,
     pub background_style: HistoryBackgroundStyle,
     pub default_filter: Option<CaptureHistoryType>,
     pub open_on_launch: bool,
@@ -1899,11 +1778,6 @@ impl Default for HistoryPreferences {
             enabled: true,
             retention_days: 30,
             max_count: 500,
-            floating_enabled: true,
-            floating_position: HistoryPanelPosition::TopCenter,
-            floating_scale: 1.0,
-            floating_max_displayed_items: 10,
-            floating_auto_clear_days: 0,
             background_style: HistoryBackgroundStyle::Hud,
             default_filter: None,
             open_on_launch: false,
@@ -1920,8 +1794,6 @@ pub struct AnnotatePreferences {
     pub last_used_tool: Option<AnnotationToolType>,
     pub close_after_drag: bool,
     pub bring_forward_after_drag: bool,
-    pub quick_properties_sync: bool,
-    pub combine_save_as_edit: bool,
     pub auto_expand_canvas: bool,
     pub crop_snap_to_edges: bool,
     pub highlighter_text_snapping: bool,
@@ -1929,7 +1801,6 @@ pub struct AnnotatePreferences {
     pub measure_axis: MeasureAxis,
     pub magnifier_style: MagnifierStyle,
     pub stamp_preferences: StampPreferences,
-    pub favorite_colors: Vec<String>,
     pub favorite_colors_by_role: BTreeMap<String, Vec<String>>,
     pub custom_colors: Vec<String>,
     pub ai_provider: String,
@@ -1950,8 +1821,6 @@ impl Default for AnnotatePreferences {
             last_used_tool: None,
             close_after_drag: true,
             bring_forward_after_drag: false,
-            quick_properties_sync: true,
-            combine_save_as_edit: true,
             auto_expand_canvas: true,
             crop_snap_to_edges: true,
             highlighter_text_snapping: true,
@@ -1959,7 +1828,6 @@ impl Default for AnnotatePreferences {
             measure_axis: MeasureAxis::Both,
             magnifier_style: MagnifierStyle::default(),
             stamp_preferences: StampPreferences::default(),
-            favorite_colors: Vec::new(),
             favorite_colors_by_role: BTreeMap::new(),
             custom_colors: Vec::new(),
             ai_provider: "automatic".to_string(),
@@ -1983,7 +1851,6 @@ pub struct CloudPreferences {
     pub custom_domain: String,
     pub expire_time: CloudExpireTime,
     pub share_link_style: CloudShareLinkStyle,
-    pub uploads_floating_position: CloudUploadFloatingPosition,
     pub google_drive_folder: String,
     pub custom_uploader_id: Option<Uuid>,
     pub custom_uploaders: Vec<CustomUploaderDefinition>,
@@ -1999,7 +1866,6 @@ impl Default for CloudPreferences {
             custom_domain: String::new(),
             expire_time: CloudExpireTime::Day7,
             share_link_style: CloudShareLinkStyle::Descriptive,
-            uploads_floating_position: CloudUploadFloatingPosition::Center,
             google_drive_folder: "Snapshotty".to_string(),
             custom_uploader_id: None,
             custom_uploaders: Vec::new(),
@@ -2124,10 +1990,6 @@ impl PreferencesStore {
         };
         self.save()?;
         Ok(out)
-    }
-
-    pub fn reset_to_defaults(&self) -> Result<()> {
-        self.replace(Preferences::default())
     }
 
     pub fn save(&self) -> Result<()> {

@@ -281,10 +281,7 @@ pub enum AutomationTriggerSlot {
     CaptureToolbar,
 }
 
-impl AutomationTriggerSlot {
-    #[allow(non_upper_case_globals)]
-    pub const Finder: Self = Self::FileManager;
-}
+impl AutomationTriggerSlot {}
 
 // =============================================================================
 // Sources (3 kinds + Unsupported)
@@ -2185,16 +2182,6 @@ pub enum AutomationPredicate {
 }
 
 impl AutomationPredicate {
-    pub const EDITABLE_TYPES: [&'static str; 7] = [
-        "frontmost_app",
-        "capture_mode",
-        "file_kind",
-        "pixel_size",
-        "file_size",
-        "has_text",
-        "invocation",
-    ];
-
     pub fn predicate_type(&self) -> &str {
         match self {
             Self::FrontmostApp { .. } => "frontmost_app",
@@ -2222,29 +2209,6 @@ impl AutomationPredicate {
             | Self::FileSize { .. }
             | Self::HasText { .. }
             | Self::Unsupported(_) => false,
-        }
-    }
-
-    pub fn make_default(kind: &str) -> Option<Self> {
-        match kind {
-            "frontmost_app" => Some(Self::FrontmostApp {
-                bundle_ids: Vec::new(),
-                negate: false,
-            }),
-            "capture_mode" => Some(Self::CaptureMode(vec![AutomationCaptureMode::Area])),
-            "invocation" => Some(Self::Invocation(vec![AutomationInvocation::Hotkey])),
-            "file_kind" => Some(Self::FileKind(vec![AutomationFileKind::Image])),
-            "pixel_size" => Some(Self::PixelSize {
-                dimension: AutomationDimension::Longest,
-                comparison: AutomationComparison::GreaterThan,
-                value: 1600,
-            }),
-            "file_size" => Some(Self::FileSize {
-                comparison: AutomationComparison::GreaterThan,
-                bytes: 5_000_000,
-            }),
-            "has_text" => Some(Self::HasText { contains: None }),
-            _ => None,
         }
     }
 }
@@ -2388,14 +2352,7 @@ pub struct AutomationConditionConfig {
     pub otherwise: AutomationConditionOtherwise,
 }
 
-impl AutomationConditionConfig {
-    pub fn skip_count(&self) -> usize {
-        match self.otherwise {
-            AutomationConditionOtherwise::Skip(n) => n,
-            AutomationConditionOtherwise::Stop => 0,
-        }
-    }
-}
+impl AutomationConditionConfig {}
 
 impl Serialize for AutomationConditionConfig {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -2491,8 +2448,6 @@ pub struct AutomationAskConfig {
 }
 
 impl AutomationAskConfig {
-    pub const MAX_CHOICES: usize = 12;
-
     pub fn referenced_automation_ids(&self) -> Vec<Uuid> {
         self.choices
             .iter()
@@ -2759,7 +2714,6 @@ pub struct AutomationAiAnnotateConfig {
 impl AutomationAiAnnotateConfig {
     pub const DEFAULT_PROMPT: &'static str = "Write concise alt text for this screenshot.";
     pub const MAX_PROMPT_LENGTH: usize = 2000;
-    pub const TIMEOUT_SECONDS: u64 = 120;
 
     pub fn trimmed_prompt(&self) -> String {
         self.prompt
@@ -3555,10 +3509,6 @@ impl AutomationCanvasLayout {
         }
     }
 
-    pub fn detached_step_count(&self) -> usize {
-        self.detached.iter().map(Vec::len).sum()
-    }
-
     pub fn normalized(&self, keeping_step_ids: &BTreeSet<Uuid>, room: usize) -> Self {
         let mut remaining = room;
         let mut chains = Vec::new();
@@ -3993,39 +3943,6 @@ impl Automation {
 
         copy
     }
-
-    /// Removes a step and shrinks any enclosing `Condition` `skip(n)` range.
-    pub fn remove_step(&mut self, index: usize) {
-        if index >= self.steps.len() {
-            return;
-        }
-        for (cond_idx, step) in self.steps.iter_mut().enumerate().take(index) {
-            if let Some(AutomationStepAction::Condition(cfg)) = step.action_mut()
-                && let AutomationConditionOtherwise::Skip(count) = cfg.otherwise
-                && index <= cond_idx + count
-                && count > 1
-            {
-                cfg.otherwise = AutomationConditionOtherwise::Skip(count - 1);
-            }
-        }
-        self.steps.remove(index);
-    }
-
-    /// Inserts a step and expands any enclosing `Condition` `skip(n)` range.
-    pub fn insert_step(&mut self, step: AutomationStep, index: usize) {
-        let idx = index.min(self.steps.len());
-        for (cond_idx, existing) in self.steps.iter_mut().enumerate().take(idx) {
-            if let Some(AutomationStepAction::Condition(cfg)) = existing.action_mut()
-                && let AutomationConditionOtherwise::Skip(count) = cfg.otherwise
-                && idx <= cond_idx + count
-            {
-                cfg.otherwise = AutomationConditionOtherwise::Skip(
-                    (count + 1).min(AutomationConditionOtherwise::MAX_SKIP),
-                );
-            }
-        }
-        self.steps.insert(idx, step);
-    }
 }
 
 impl Serialize for Automation {
@@ -4225,27 +4142,6 @@ impl AutomationPreset {
             Self::GifShare => AutomationRecipePersona::Support,
             Self::TranslateSnip => AutomationRecipePersona::Reading,
             Self::SafeShare => AutomationRecipePersona::Privacy,
-        }
-    }
-
-    pub fn gallery_description(self) -> &'static str {
-        match self {
-            Self::QuickCopy => "Capture an area, copy the image, and notify.",
-            Self::CloudShare => {
-                "Capture an area, copy the image, upload, copy the link, and notify."
-            }
-            Self::DocsShot => {
-                "Capture active window with canvas preset, resize to 1600px WebP, save to docs folder, and copy Markdown."
-            }
-            Self::GifShare => "Record an area as GIF, upload, copy the link, and notify.",
-            Self::TranslateSnip => "Capture an area, run OCR, translate text, copy it, and notify.",
-            Self::ShareMenu => "Capture an area and choose Quick Copy, Cloud Share, or Docs Shot.",
-            Self::DesignRouter => {
-                "Route Figma/Sketch captures to a design folder and others to Export."
-            }
-            Self::SafeShare => {
-                "Redact sensitive info locally before uploading and copying the link."
-            }
         }
     }
 
@@ -4505,7 +4401,6 @@ impl AfterCaptureAction {
 pub struct AutomationSystemDefault;
 
 impl AutomationSystemDefault {
-    pub const PRESET_PREFIX: &'static str = "system-default-";
     pub const SCREENSHOT_ID: Uuid = Uuid::from_u128(0x5A1D0000_0000_4000_8000_000000000001);
     pub const RECORDING_ID: Uuid = Uuid::from_u128(0x5A1D0000_0000_4000_8000_000000000002);
 
@@ -4535,22 +4430,6 @@ impl AutomationSystemDefault {
         match capture_type {
             AfterCaptureType::Screenshot => "Default after screenshot",
             AfterCaptureType::Recording => "Default after recording",
-        }
-    }
-
-    pub fn actions_for_type(capture_type: AfterCaptureType) -> &'static [AfterCaptureAction] {
-        match capture_type {
-            AfterCaptureType::Screenshot => &[
-                AfterCaptureAction::Save,
-                AfterCaptureAction::CopyFile,
-                AfterCaptureAction::ShowQuickAccess,
-                AfterCaptureAction::OpenAnnotate,
-            ],
-            AfterCaptureType::Recording => &[
-                AfterCaptureAction::Save,
-                AfterCaptureAction::CopyFile,
-                AfterCaptureAction::ShowQuickAccess,
-            ],
         }
     }
 

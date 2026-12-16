@@ -1123,15 +1123,6 @@ impl<'a> AnnotationRenderer<'a> {
 pub struct AnnotateExporter;
 
 impl AnnotateExporter {
-    /// Renders only canvas effects (background, padding, alignment, shadow, corner radius)
-    /// around `source` without constructing `AnnotateState`.
-    pub fn render_canvas_effects_only(
-        source: &RgbaImage,
-        effects: &CanvasEffects,
-    ) -> Result<RgbaImage> {
-        render_background_and_frame(source, effects, None)
-    }
-
     /// Deterministic export pipeline for flat annotations or 3D mockup mode.
     pub fn render_final_image(snapshot: &AnnotateRenderSnapshot) -> Result<RgbaImage> {
         let src = &snapshot.source_image;

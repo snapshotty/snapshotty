@@ -97,26 +97,6 @@ impl ScrollingCaptureFrameRing {
         self.frames.iter().rev().find(|f| f.sequence > seq)
     }
 
-    /// Returns the newest frame after an optional committed sequence number.
-    pub fn newest_after_opt(&self, seq: Option<u64>) -> Option<&TimestampedFrame> {
-        match seq {
-            Some(s) => self.newest_after(s),
-            None => self.latest(),
-        }
-    }
-
-    /// Returns the newest frame captured strictly after `timestamp_ms` and
-    /// optionally after `after_sequence`.
-    pub fn newest_captured_after(
-        &self,
-        timestamp_ms: u64,
-        after_sequence: Option<u64>,
-    ) -> Option<&TimestampedFrame> {
-        self.frames.iter().rev().find(|f| {
-            f.timestamp_ms > timestamp_ms && after_sequence.is_none_or(|seq| f.sequence > seq)
-        })
-    }
-
     /// Records the highest committed sequence number monotonically.
     pub fn mark_committed(&mut self, seq: u64) {
         self.last_committed_sequence = Some(

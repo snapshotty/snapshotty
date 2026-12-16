@@ -149,13 +149,6 @@ impl BackgroundStyle {
             Self::Wallpaper(_) | Self::Blurred(_) | Self::SolidColor(_)
         )
     }
-
-    pub fn blurred_effect_image_path(&self) -> Option<&PathBuf> {
-        match self {
-            Self::Wallpaper(p) | Self::Blurred(p) => Some(p),
-            Self::None | Self::Gradient(_) | Self::SolidColor(_) => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]

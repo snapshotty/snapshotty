@@ -282,15 +282,6 @@ impl AutomationTrust {
             _ => Self::tier(action) == AutomationTrustTier::Code,
         }
     }
-
-    /// Foreign-content event triggers (`ClipboardChange`, `FolderWatch`) are never allowed
-    /// to execute automations reaching code steps (`event_code_not_allowed`).
-    pub fn event_code_allowed(
-        hands_in_foreign_content: bool,
-        effective_max_trust: AutomationTrustTier,
-    ) -> bool {
-        !(hands_in_foreign_content && effective_max_trust == AutomationTrustTier::Code)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

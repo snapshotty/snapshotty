@@ -1,12 +1,12 @@
 use crate::preferences::{
-    AnnotateClipboardImageBehavior, AnnotationShortcutModifier, AppearanceMode, CaptureHistoryType,
-    CaptureToolbarConfig, ClipboardImageContentOption, CloudExpireTime, CloudProviderType,
-    CloudShareLinkStyle, CloudUploadFloatingPosition, CustomOcrModel, HistoryBackgroundStyle,
-    HistoryPanelPosition, ImageFormatOption, KeystrokeOverlayPosition, MagnifierSizeOption,
-    MeasureAxis, MeasureUnit, MenuBarIconStyle, MenuBarItemKind, MenuBarPreferences, Preferences,
-    PreferencesStore, QuickAccessActionSlot, QuickAccessAnimationStyle, QuickAccessPinZoomMode,
-    QuickAccessPosition, QuickAccessTrackpadSwipeMode, RecordingMaxResolution, RecordingOutputMode,
-    UpdateChannel, VideoFormat, VideoQuality,
+    AnnotateClipboardImageBehavior, AppearanceMode, CaptureHistoryType, CaptureToolbarConfig,
+    ClipboardImageContentOption, CloudExpireTime, CloudProviderType, CloudShareLinkStyle,
+    CustomOcrModel, HistoryBackgroundStyle, ImageFormatOption, KeystrokeOverlayPosition,
+    MagnifierSizeOption, MeasureAxis, MeasureUnit, MenuBarIconStyle, MenuBarItemKind,
+    MenuBarPreferences, Preferences, PreferencesStore, QuickAccessActionSlot,
+    QuickAccessAnimationStyle, QuickAccessPinZoomMode, QuickAccessPosition,
+    QuickAccessTrackpadSwipeMode, RecordingMaxResolution, RecordingOutputMode, UpdateChannel,
+    VideoFormat, VideoQuality,
 };
 use crate::shortcuts::{
     AnnotateActionShortcutKind, AnnotationToolType, GlobalShortcutKind, ModifierMask,
@@ -193,10 +193,6 @@ impl ConfigurationExporter {
 
         w.section("updates");
         w.kv_bool("check_automatically", prefs.updates.check_automatically);
-        w.kv_bool(
-            "download_automatically",
-            prefs.updates.download_automatically,
-        );
         w.kv_str("channel", prefs.updates.channel.raw_value());
 
         w.section("diagnostics");
@@ -231,7 +227,6 @@ impl ConfigurationExporter {
     fn write_capture(w: &mut TomlWriter, prefs: &Preferences) {
         w.section("capture");
         w.kv_bool("hide_desktop_icons", prefs.capture.hide_desktop_icons);
-        w.kv_bool("hide_desktop_widgets", prefs.capture.hide_desktop_widgets);
 
         w.section("capture.naming");
         w.kv_str("screenshot_template", &prefs.capture.screenshot_template);
@@ -399,8 +394,6 @@ impl ConfigurationExporter {
         w.kv_bool("capture_system_audio", r.recording_capture_audio);
         w.kv_bool("capture_microphone", r.recording_capture_microphone);
         w.kv_str("microphone_device_id", &r.recording_microphone_device_id);
-        w.kv_bool("remember_last_area", r.recording_remember_last_area);
-        w.kv_bool("include_snapshotty", r.recording_include_own_app);
         w.kv_bool("show_cursor", r.recording_show_cursor);
         w.kv_bool("studio_mode", r.recording_studio_mode);
         w.kv_bool("dim_non_selected_area", r.recording_dim_non_selected_area);
@@ -409,10 +402,6 @@ impl ConfigurationExporter {
         w.kv_float(
             "video_editor_zoom_transition_duration",
             r.video_editor_zoom_transition_duration,
-        );
-        w.kv_str(
-            "video_editor_caption_language",
-            r.video_editor_caption_language.as_deref().unwrap_or(""),
         );
 
         w.section("recording.mouse_highlight");
@@ -426,10 +415,6 @@ impl ConfigurationExporter {
         w.kv_float("font_size", r.keystroke_overlay.font_size);
         w.kv_str("position", r.keystroke_overlay.position.raw_value());
         w.kv_float("display_duration", r.keystroke_overlay.display_duration);
-
-        w.section("recording.annotation_shortcuts");
-        w.kv_str("modifier", r.recording_annotation_modifier.raw_value());
-        w.kv_float("hold_duration", r.recording_annotation_hold_duration);
     }
 
     fn write_quick_access(w: &mut TomlWriter, prefs: &Preferences) {
@@ -469,29 +454,6 @@ impl ConfigurationExporter {
         );
         w.kv_bool("hide_card_when_window_open", qa.hide_card_when_window_open);
         w.kv_str("animation_style", qa.animation_style.raw_value());
-        let order: Vec<String> = qa
-            .actions_order
-            .iter()
-            .map(|a| a.raw_value().to_string())
-            .collect();
-        w.kv_str_array("actions_order", &order);
-        let mut enabled: Vec<String> = qa
-            .enabled_actions
-            .iter()
-            .map(|a| a.raw_value().to_string())
-            .collect();
-        enabled.sort();
-        w.kv_str_array("enabled_actions", &enabled);
-
-        w.section("quick_access.slots");
-        for slot in QuickAccessActionSlot::ALL {
-            let val = qa
-                .slot_assignments
-                .get(&slot)
-                .map(|a| a.raw_value())
-                .unwrap_or("");
-            w.kv_str(slot.config_key(), val);
-        }
     }
 
     fn write_history(w: &mut TomlWriter, prefs: &Preferences) {
@@ -504,18 +466,10 @@ impl ConfigurationExporter {
         w.kv_bool("open_on_launch", h.open_on_launch);
 
         w.section("history.floating");
-        w.kv_bool("enabled", h.floating_enabled);
-        w.kv_str("position", h.floating_position.raw_value());
         w.kv_str(
             "default_filter",
             h.default_filter.map(|f| f.raw_value()).unwrap_or("all"),
         );
-        w.kv_int(
-            "max_displayed_items",
-            i64::from(h.floating_max_displayed_items),
-        );
-        w.kv_float("scale", h.floating_scale);
-        w.kv_int("auto_clear_days", i64::from(h.floating_auto_clear_days));
     }
 
     fn write_cloud(w: &mut TomlWriter, prefs: &Preferences) {
@@ -545,10 +499,6 @@ impl ConfigurationExporter {
                 w.kv_str("share_link_style", c.share_link_style.raw_value());
             }
         }
-        w.kv_str(
-            "uploads_window_position",
-            c.uploads_floating_position.raw_value(),
-        );
     }
 
     fn write_annotate(w: &mut TomlWriter, prefs: &Preferences) {
@@ -562,8 +512,6 @@ impl ConfigurationExporter {
         w.kv_bool("remember_last_tool", a.remember_last_tool);
         w.kv_bool("close_after_drag", a.close_after_drag);
         w.kv_bool("bring_forward_after_drag", a.bring_forward_after_drag);
-        w.kv_bool("quick_properties_sync", a.quick_properties_sync);
-        w.kv_bool("combine_save_as_edit", a.combine_save_as_edit);
         w.kv_bool("auto_expand_canvas", a.auto_expand_canvas);
         w.kv_bool("crop_snap_to_edges", a.crop_snap_to_edges);
         w.kv_bool("highlighter_text_snapping", a.highlighter_text_snapping);
@@ -1035,9 +983,6 @@ impl ConfigurationImporter {
         if let Some(v) = r.get_bool(&["updates", "check_automatically"]) {
             mutations.push(Box::new(move |p| p.updates.check_automatically = v));
         }
-        if let Some(v) = r.get_bool(&["updates", "download_automatically"]) {
-            mutations.push(Box::new(move |p| p.updates.download_automatically = v));
-        }
         if let Some(ch) = r.get_str(&["updates", "channel"]) {
             match UpdateChannel::from_toml(&ch) {
                 Some(channel) => mutations.push(Box::new(move |p| p.updates.channel = channel)),
@@ -1091,9 +1036,6 @@ impl ConfigurationImporter {
     fn collect_capture(r: &mut TomlReader<'_>, mutations: &mut Vec<MutationFn>) {
         if let Some(v) = r.get_bool(&["capture", "hide_desktop_icons"]) {
             mutations.push(Box::new(move |p| p.capture.hide_desktop_icons = v));
-        }
-        if let Some(v) = r.get_bool(&["capture", "hide_desktop_widgets"]) {
-            mutations.push(Box::new(move |p| p.capture.hide_desktop_widgets = v));
         }
         if let Some(v) = r.get_str(&["capture", "naming", "screenshot_template"]) {
             mutations.push(Box::new(move |p| p.capture.screenshot_template = v));
@@ -1355,14 +1297,6 @@ impl ConfigurationImporter {
                 p.recording.recording_microphone_device_id = v
             }));
         }
-        if let Some(v) = r.get_bool(&["recording", "remember_last_area"]) {
-            mutations.push(Box::new(move |p| {
-                p.recording.recording_remember_last_area = v
-            }));
-        }
-        if let Some(v) = r.get_bool(&["recording", "include_snapshotty"]) {
-            mutations.push(Box::new(move |p| p.recording.recording_include_own_app = v));
-        }
         if let Some(v) = r.get_bool(&["recording", "show_cursor"]) {
             mutations.push(Box::new(move |p| p.recording.recording_show_cursor = v));
         }
@@ -1393,16 +1327,6 @@ impl ConfigurationImporter {
                     "must be in 0.15...0.75",
                 );
             }
-        }
-        if let Some(v) = r.get_str(&["recording", "video_editor_caption_language"]) {
-            let trimmed = v.trim().to_string();
-            mutations.push(Box::new(move |p| {
-                p.recording.video_editor_caption_language = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
-            }));
         }
 
         // Mouse highlight
@@ -1503,31 +1427,6 @@ impl ConfigurationImporter {
                 r.push_err(
                     &["recording", "keystrokes", "display_duration"],
                     "must be in 0.3...10",
-                );
-            }
-        }
-
-        // Recording annotation shortcuts
-        if let Some(v) = r.get_str(&["recording", "annotation_shortcuts", "modifier"]) {
-            match AnnotationShortcutModifier::from_toml(&v) {
-                Some(m) => mutations.push(Box::new(move |p| {
-                    p.recording.recording_annotation_modifier = m
-                })),
-                None => r.push_err(
-                    &["recording", "annotation_shortcuts", "modifier"],
-                    "must be one of: shift, control, option",
-                ),
-            }
-        }
-        if let Some(v) = r.get_float(&["recording", "annotation_shortcuts", "hold_duration"]) {
-            if (0.1..=5.0).contains(&v) {
-                mutations.push(Box::new(move |p| {
-                    p.recording.recording_annotation_hold_duration = v
-                }));
-            } else {
-                r.push_err(
-                    &["recording", "annotation_shortcuts", "hold_duration"],
-                    "must be in 0.1...5",
                 );
             }
         }
@@ -1661,27 +1560,6 @@ impl ConfigurationImporter {
                 ),
             }
         }
-        if let Some(arr) = r.get_str_array(&["quick_access", "actions_order"]) {
-            let parsed: Vec<QuickAccessActionKind> = arr
-                .iter()
-                .filter_map(|s| QuickAccessActionKind::from_toml(s))
-                .collect();
-            mutations.push(Box::new(move |p| {
-                let mut seen = BTreeSet::new();
-                let mut out = Vec::new();
-                for a in parsed {
-                    if seen.insert(a) {
-                        out.push(a);
-                    }
-                }
-                for a in QuickAccessActionKind::ALL {
-                    if seen.insert(a) {
-                        out.push(a);
-                    }
-                }
-                p.quick_access.actions_order = out;
-            }));
-        }
         if let Some(arr) = r.get_str_array(&["quick_access", "enabled_actions"]) {
             let enabled: BTreeSet<QuickAccessActionKind> = arr
                 .iter()
@@ -1750,18 +1628,6 @@ impl ConfigurationImporter {
         if let Some(v) = r.get_bool(&["history", "open_on_launch"]) {
             mutations.push(Box::new(move |p| p.history.open_on_launch = v));
         }
-        if let Some(v) = r.get_bool(&["history", "floating", "enabled"]) {
-            mutations.push(Box::new(move |p| p.history.floating_enabled = v));
-        }
-        if let Some(v) = r.get_str(&["history", "floating", "position"]) {
-            match HistoryPanelPosition::from_toml(&v) {
-                Some(pos) => mutations.push(Box::new(move |p| p.history.floating_position = pos)),
-                None => r.push_err(
-                    &["history", "floating", "position"],
-                    "must be one of: topCenter, bottomCenter, center",
-                ),
-            }
-        }
         if let Some(v) = r.get_str(&["history", "floating", "default_filter"]) {
             if v == "all" {
                 mutations.push(Box::new(|p| p.history.default_filter = None));
@@ -1771,37 +1637,6 @@ impl ConfigurationImporter {
                 r.push_err(
                     &["history", "floating", "default_filter"],
                     "history.floating.default_filter is invalid",
-                );
-            }
-        }
-        if let Some(v) = r.get_int(&["history", "floating", "max_displayed_items"]) {
-            if (3..=20).contains(&v) {
-                let n = v as u32;
-                mutations.push(Box::new(move |p| {
-                    p.history.floating_max_displayed_items = n
-                }));
-            } else {
-                r.push_err(
-                    &["history", "floating", "max_displayed_items"],
-                    "must be in 3...20",
-                );
-            }
-        }
-        if let Some(v) = r.get_float(&["history", "floating", "scale"]) {
-            if (0.8..=1.4).contains(&v) {
-                mutations.push(Box::new(move |p| p.history.floating_scale = v));
-            } else {
-                r.push_err(&["history", "floating", "scale"], "must be in 0.8...1.4");
-            }
-        }
-        if let Some(v) = r.get_int(&["history", "floating", "auto_clear_days"]) {
-            if (0..=365).contains(&v) {
-                let d = v as u32;
-                mutations.push(Box::new(move |p| p.history.floating_auto_clear_days = d));
-            } else {
-                r.push_err(
-                    &["history", "floating", "auto_clear_days"],
-                    "must be in 0...365",
                 );
             }
         }
@@ -1841,17 +1676,6 @@ impl ConfigurationImporter {
                 None => r.push_err(
                     &["cloud", "share_link_style"],
                     "must be descriptive or short",
-                ),
-            }
-        }
-        if let Some(v) = r.get_str(&["cloud", "uploads_window_position"]) {
-            match CloudUploadFloatingPosition::from_toml(&v) {
-                Some(pos) => {
-                    mutations.push(Box::new(move |p| p.cloud.uploads_floating_position = pos))
-                }
-                None => r.push_err(
-                    &["cloud", "uploads_window_position"],
-                    "must be top, center, or bottom",
                 ),
             }
         }
@@ -1895,12 +1719,6 @@ impl ConfigurationImporter {
         }
         if let Some(v) = r.get_bool(&["annotate", "bring_forward_after_drag"]) {
             mutations.push(Box::new(move |p| p.annotate.bring_forward_after_drag = v));
-        }
-        if let Some(v) = r.get_bool(&["annotate", "quick_properties_sync"]) {
-            mutations.push(Box::new(move |p| p.annotate.quick_properties_sync = v));
-        }
-        if let Some(v) = r.get_bool(&["annotate", "combine_save_as_edit"]) {
-            mutations.push(Box::new(move |p| p.annotate.combine_save_as_edit = v));
         }
         if let Some(v) = r.get_bool(&["annotate", "auto_expand_canvas"]) {
             mutations.push(Box::new(move |p| p.annotate.auto_expand_canvas = v));

@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
-use snapshotty_core::SnapshottyPaths;
-
 pub type Result<T> = std::result::Result<T, DbError>;
 
 #[derive(Debug, Error)]
@@ -79,11 +77,6 @@ impl DatabaseManager {
                 source: Box::new(err),
             }),
         }
-    }
-
-    /// Opens the database at the canonical `SnapshottyPaths::database_path()`.
-    pub fn open_default(paths: &SnapshottyPaths) -> Result<Self> {
-        Self::open(&paths.database_path())
     }
 
     fn open_and_migrate(db_path: &Path) -> Result<Self> {

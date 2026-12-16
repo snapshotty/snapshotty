@@ -16,8 +16,7 @@ use uuid::Uuid;
 use crate::session_store::{VideoEditorSessionData, VideoEditorSessionStore};
 use crate::studio::{
     CameraHiddenRange, CaptionSegment, ClickSoundSynthesizer, SpeedSegment, SubtitleCue,
-    SubtitleWriter, VideoEditorCameraSettings, VideoEditorCaptionResolver,
-    VideoEditorCaptionSettings, VideoEditorCaptions, VideoEditorCursorResolver,
+    SubtitleWriter, VideoEditorCameraSettings, VideoEditorCaptionResolver, VideoEditorCaptions,
     VideoEditorCursorSettings, VideoEditorMotionBlurSettings, VideoEditorTranscriptService,
 };
 use crate::timeline::{
@@ -270,25 +269,6 @@ impl VideoEditorExportLayout {
             h,
         )
     }
-
-    pub fn aspect_ratio_string(size: Size) -> Option<String> {
-        let w = size.width.round() as u64;
-        let h = size.height.round() as u64;
-        if w == 0 || h == 0 {
-            return None;
-        }
-        let g = gcd_u64(w, h).max(1);
-        Some(format!("{}:{}", w / g, h / g))
-    }
-}
-
-fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a.max(1)
 }
 
 /// Output encoding quality preset.
@@ -1144,14 +1124,6 @@ impl VideoEditorState {
         } else {
             self.sequence_map().output_duration
         }
-    }
-
-    pub fn has_sequence_edits(&self) -> bool {
-        self.clips.len() > 1
-            || self
-                .clips
-                .iter()
-                .any(|c| !c.is_primary() || c.leading_trim() > 0.0005 || c.trailing_trim() > 0.0005)
     }
 
     pub fn has_inserted_clips(&self) -> bool {
@@ -2096,12 +2068,6 @@ impl VideoEditorState {
         self.record_action(EditorAction::UpdateCaptions { old, new: captions });
     }
 
-    pub fn set_caption_settings(&mut self, settings: VideoEditorCaptionSettings) {
-        let mut next = self.captions.clone();
-        next.settings = settings;
-        self.set_captions(next);
-    }
-
     pub fn add_caption(
         &mut self,
         start_source: f64,
@@ -2198,17 +2164,6 @@ impl VideoEditorState {
         });
     }
 
-    pub fn cursor_resolver(&self) -> Option<VideoEditorCursorResolver> {
-        if !self.has_editable_cursor() {
-            return None;
-        }
-        let meta = self.recording_metadata.as_ref()?;
-        Some(VideoEditorCursorResolver::from_metadata(
-            meta,
-            self.cursor_settings.clone(),
-        ))
-    }
-
     pub fn click_sound_output_times(&self) -> Vec<f64> {
         if self.is_gif
             || !self.has_editable_cursor()
@@ -2293,10 +2248,6 @@ impl VideoEditorState {
 
     pub fn undo_stack_len(&self) -> usize {
         self.undo_stack.len()
-    }
-
-    pub fn redo_stack_len(&self) -> usize {
-        self.redo_stack.len()
     }
 
     pub fn is_undo_group_open(&self) -> bool {

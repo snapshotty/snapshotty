@@ -360,11 +360,6 @@ pub fn shortcut_matches(
     cfg.matches(&key_to_string(key), modifier_mask(state))
 }
 
-/// Digit (`0..=9`) typed by `key`, if any (supports the keypad).
-pub fn key_digit(key: gdk::Key) -> Option<u32> {
-    key.to_unicode().and_then(|c| c.to_digit(10))
-}
-
 // ---------------------------------------------------------------------------------------------
 // Cairo helpers
 // ---------------------------------------------------------------------------------------------
@@ -485,20 +480,10 @@ impl HudLayer {
         }
     }
 
-    /// Re-targets the layer to another monitor.
-    pub fn move_to_monitor(&self, monitor: &OverlayMonitor) {
-        self.place_on(monitor);
-    }
-
     /// Places `widget` at window-local logical coordinates.
     pub fn put(&self, widget: &impl IsA<gtk4::Widget>, x: f64, y: f64) {
         self.fixed.put(widget, x, y);
         self.children.borrow_mut().push(widget.clone().upcast());
-        self.schedule_region_update();
-    }
-
-    pub fn move_widget(&self, widget: &impl IsA<gtk4::Widget>, x: f64, y: f64) {
-        self.fixed.move_(widget, x, y);
         self.schedule_region_update();
     }
 
@@ -525,18 +510,6 @@ impl HudLayer {
     pub fn to_local(&self, gx: f64, gy: f64) -> (f64, f64) {
         let f = self.frame.get();
         (gx - f.x, gy - f.y)
-    }
-
-    /// Extra window-local interactive regions that are not widgets (e.g. a pen canvas).
-    pub fn set_extra_regions(&self, rects: Vec<Rect>) {
-        *self.extra_regions.borrow_mut() = rects;
-        self.schedule_region_update();
-    }
-
-    /// When `true` the whole window receives pointer input (e.g. pen drawing mode).
-    pub fn set_full_input(&self, full: bool) {
-        self.full_input.set(full);
-        self.schedule_region_update();
     }
 
     fn schedule_region_update(&self) {
@@ -598,11 +571,6 @@ impl HudLayer {
         self.clear();
         self.window.close();
     }
-}
-
-/// Applies the standard glass HUD styling to a widget container.
-pub fn style_glass(widget: &impl IsA<gtk4::Widget>) {
-    widget.add_css_class("snapshotty-glass-panel");
 }
 
 /// Builds a flat icon button (`snapshotty-squircle`) with a tooltip.

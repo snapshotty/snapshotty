@@ -10,61 +10,6 @@ use uuid::Uuid;
 // Tool Helpers
 // =============================================================================
 
-pub const DRAWABLE_TOOLS: [AnnotationToolType; 16] = AnnotationToolType::INLINE_ANNOTATE_TOOLS;
-
-pub fn tool_supports_quick_properties_bar(tool: AnnotationToolType) -> bool {
-    !matches!(
-        tool,
-        AnnotationToolType::Selection
-            | AnnotationToolType::Crop
-            | AnnotationToolType::CutOut
-            | AnnotationToolType::Mockup
-    )
-}
-
-pub fn tool_supports_quick_stroke_color(tool: AnnotationToolType) -> bool {
-    matches!(
-        tool,
-        AnnotationToolType::Rectangle
-            | AnnotationToolType::FilledRectangle
-            | AnnotationToolType::Oval
-            | AnnotationToolType::Arrow
-            | AnnotationToolType::Line
-            | AnnotationToolType::Text
-            | AnnotationToolType::Highlighter
-            | AnnotationToolType::Pencil
-            | AnnotationToolType::Spotlight
-            | AnnotationToolType::Counter
-            | AnnotationToolType::Watermark
-            | AnnotationToolType::Measure
-            | AnnotationToolType::Magnifier
-    )
-}
-
-pub fn tool_supports_quick_fill_color(tool: AnnotationToolType) -> bool {
-    matches!(
-        tool,
-        AnnotationToolType::FilledRectangle | AnnotationToolType::Text
-    )
-}
-
-pub fn tool_supports_quick_stroke_width(tool: AnnotationToolType) -> bool {
-    matches!(
-        tool,
-        AnnotationToolType::Rectangle
-            | AnnotationToolType::FilledRectangle
-            | AnnotationToolType::Oval
-            | AnnotationToolType::Arrow
-            | AnnotationToolType::Line
-            | AnnotationToolType::Highlighter
-            | AnnotationToolType::Pencil
-            | AnnotationToolType::Blur
-            | AnnotationToolType::Spotlight
-            | AnnotationToolType::Counter
-            | AnnotationToolType::Magnifier
-    )
-}
-
 pub fn tool_requires_drag_to_create(tool: AnnotationToolType) -> bool {
     !matches!(
         tool,
@@ -148,10 +93,6 @@ impl ArrowStyle {
             "curvedLeft" => Some(Self::CurvedLeft),
             _ => None,
         }
-    }
-
-    pub fn supports_bend_direction(self) -> bool {
-        matches!(self, Self::CurvedRight | Self::CurvedLeft)
     }
 }
 
@@ -360,11 +301,7 @@ pub struct TaperedArrowMetrics {
     pub sweep_back: f64,
 }
 
-impl TaperedArrowMetrics {
-    pub fn max_half_width(&self) -> f64 {
-        self.shaft_base_width.max(self.head_width) * 0.5
-    }
-}
+impl TaperedArrowMetrics {}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -605,34 +542,6 @@ impl ArrowGeometry {
         )
     }
 
-    pub fn with_style(&self, new_style: ArrowStyle) -> Self {
-        if new_style == self.style {
-            return self.clone();
-        }
-        let new_cp = if new_style == ArrowStyle::Straight {
-            None
-        } else if self.style == ArrowStyle::Straight {
-            let dir = if new_style == ArrowStyle::CurvedLeft {
-                ArrowBendDirection::Primary
-            } else {
-                ArrowBendDirection::Alternate
-            };
-            Some(Self::default_curve_control_point(self.start, self.end, dir))
-        } else {
-            self.resolved_control_point()
-                .map(|cp| Self::mirrored_control_point(cp, self.start, self.end))
-        };
-        Self::new(
-            self.start,
-            self.end,
-            new_style,
-            new_cp,
-            self.arrow_type,
-            self.start_head,
-            self.end_head,
-        )
-    }
-
     fn normalized_control_point(
         start: Point,
         end: Point,
@@ -707,19 +616,6 @@ impl ArrowGeometry {
             new_start.x + nux * (long_prog * new_len) + nnx * (norm_off * new_len),
             new_start.y + nuy * (long_prog * new_len) + nny * (norm_off * new_len),
         )
-    }
-
-    fn mirrored_control_point(cp: Point, start: Point, end: Point) -> Point {
-        let dx = end.x - start.x;
-        let dy = end.y - start.y;
-        let len_sq = dx * dx + dy * dy;
-        if len_sq <= 1e-4 {
-            return cp;
-        }
-        let prog = ((cp.x - start.x) * dx + (cp.y - start.y) * dy) / len_sq;
-        let px = start.x + prog * dx;
-        let py = start.y + prog * dy;
-        Point::new(px * 2.0 - cp.x, py * 2.0 - cp.y)
     }
 
     /// Computes left/right shaft boundary samples + head triangle vertices for tapered/outlined rendering.
@@ -1029,7 +925,6 @@ impl MagnifierGeometry {
     pub const MIN_ZOOM: f64 = 1.5;
     pub const MAX_ZOOM: f64 = 8.0;
     pub const DEFAULT_ZOOM: f64 = 2.0;
-    pub const ZOOM_PRESETS: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
     pub const CALLOUT_GAP: f64 = 24.0;
     pub const MIN_CREATED_LENS_SIDE: f64 = 72.0;
 
@@ -1076,22 +971,6 @@ impl MagnifierGeometry {
             return Self::DEFAULT_ZOOM;
         }
         zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM)
-    }
-
-    pub fn stepped_zoom(zoom: f64, up: bool) -> f64 {
-        let current = Self::clamped_zoom(zoom);
-        if up {
-            Self::ZOOM_PRESETS
-                .into_iter()
-                .find(|&p| p > current + 0.001)
-                .unwrap_or(Self::MAX_ZOOM)
-        } else {
-            Self::ZOOM_PRESETS
-                .into_iter()
-                .rev()
-                .find(|&p| p < current - 0.001)
-                .unwrap_or(Self::MIN_ZOOM)
-        }
     }
 
     pub fn source_rect_for_lens(&self, lens_bounds: Rect) -> Rect {
@@ -1270,12 +1149,6 @@ impl MagnifierGeometry {
         copy.bounds.x += dx;
         copy.bounds.y += dy;
         copy.source_center = self.source_center.offset(dx, dy);
-        copy
-    }
-
-    pub fn moving_source<F: Fn(Point) -> Point>(&self, f: F) -> Self {
-        let mut copy = self.clone();
-        copy.source_center = f(self.source_center);
         copy
     }
 
@@ -1680,39 +1553,6 @@ pub enum StampSticker {
 }
 
 impl StampSticker {
-    pub const BADGES: [Self; 14] = [
-        Self::Approved,
-        Self::Rejected,
-        Self::Lgtm,
-        Self::Done,
-        Self::Todo,
-        Self::Wip,
-        Self::Blocked,
-        Self::Bug,
-        Self::Fixed,
-        Self::New,
-        Self::Beta,
-        Self::Hot,
-        Self::Note,
-        Self::Fyi,
-    ];
-
-    pub const ICONS: [Self; 13] = [
-        Self::ThumbsUp,
-        Self::Heart,
-        Self::Star,
-        Self::Check,
-        Self::Cross,
-        Self::Warning,
-        Self::Question,
-        Self::Idea,
-        Self::Pin,
-        Self::Smile,
-        Self::Eyes,
-        Self::Party,
-        Self::Fire,
-    ];
-
     pub const ALL: [Self; 27] = [
         Self::Approved,
         Self::Rejected,
@@ -1937,24 +1777,6 @@ impl StampContent {
             Self::Sticker(s) => s.aspect_ratio(),
             Self::Emoji(_) => 1.0,
             Self::Image(img) => img.aspect_ratio(),
-        }
-    }
-
-    pub fn recent_key(&self) -> Option<String> {
-        match self {
-            Self::Sticker(s) => Some(format!("sticker:{}", s.raw_value())),
-            Self::Emoji(e) => Some(format!("emoji:{e}")),
-            Self::Image(_) => None,
-        }
-    }
-
-    pub fn from_recent_key(key: &str) -> Option<Self> {
-        if let Some(raw) = key.strip_prefix("sticker:") {
-            StampSticker::from_raw(raw).map(Self::Sticker)
-        } else if let Some(emoji) = key.strip_prefix("emoji:") {
-            (!emoji.is_empty()).then(|| Self::Emoji(emoji.to_string()))
-        } else {
-            None
         }
     }
 }
@@ -3489,15 +3311,6 @@ impl AnnotateColorPaletteStore {
         }
     }
 
-    pub fn remove_favorite(&mut self, color: Color, role: AnnotateColorRole) {
-        if let Some(list) = self.favorite_colors_by_role.get_mut(&role) {
-            list.retain(|existing| !Self::approx_eq(*existing, color));
-            if list.is_empty() {
-                self.favorite_colors_by_role.remove(&role);
-            }
-        }
-    }
-
     pub fn favorites_for(&self, role: AnnotateColorRole) -> &[Color] {
         self.favorite_colors_by_role
             .get(&role)
@@ -3523,8 +3336,6 @@ pub struct EmojiEntry {
 pub struct AnnotateEmojiCatalog;
 
 impl AnnotateEmojiCatalog {
-    pub const CATEGORIES: [&'static str; 4] = ["Callouts", "Status", "Objects", "Reactions"];
-
     pub const ENTRIES: &'static [EmojiEntry] = &[
         EmojiEntry {
             glyph: "👉",

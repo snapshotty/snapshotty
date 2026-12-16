@@ -232,22 +232,6 @@ impl ScreenRecordingManager {
         })
     }
 
-    /// Lists non-monitor audio capture devices as `(pulse_source_name, friendly_label)`.
-    pub fn list_audio_inputs() -> Vec<(String, String)> {
-        let mut out = vec![(
-            "default".to_string(),
-            "System Default Microphone".to_string(),
-        )];
-        if let Some(raw) = run_stdout(
-            "pactl",
-            &["list", "short", "sources"],
-            Duration::from_secs(2),
-        ) {
-            out.extend(parse_pactl_sources(&raw, false));
-        }
-        out
-    }
-
     /// Lists monitor sources suitable for capturing desktop playback audio.
     pub fn list_monitor_sources() -> Vec<(String, String)> {
         if let Some(raw) = run_stdout(
@@ -258,32 +242,6 @@ impl ScreenRecordingManager {
             return parse_pactl_sources(&raw, true);
         }
         Vec::new()
-    }
-
-    /// Lists V4L2 webcam devices from `/sys/class/video4linux/video*`.
-    pub fn list_camera_devices() -> Vec<(String, String)> {
-        let Ok(entries) = fs::read_dir("/sys/class/video4linux") else {
-            return Vec::new();
-        };
-        let mut devices = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with("video") {
-                continue;
-            }
-            let dev_path = format!("/dev/{name}");
-            if !Path::new(&dev_path).exists() {
-                continue;
-            }
-            let friendly = fs::read_to_string(entry.path().join("name"))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| name.clone());
-            devices.push((dev_path, friendly));
-        }
-        devices.sort_by(|a, b| a.0.cmp(&b.0));
-        devices
     }
 
     pub fn start_recording(&self, req: StartRecordingRequest) -> Result<ActiveRecordingSnapshot> {

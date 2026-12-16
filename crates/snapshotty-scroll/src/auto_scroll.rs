@@ -74,8 +74,6 @@ impl ScrollingCaptureAutoScrollPolicy {
     pub const TICK_INTERVAL_MS: u64 = 16;
     pub const SETTLE_MS: u64 = 300;
     pub const RETRY_SETTLE_MS: u64 = 450;
-    pub const PAUSED_INTERVAL_MS: u64 = 150;
-    pub const FRESH_FRAME_TIMEOUT_MS: u64 = 600;
     pub const TARGET_VIEWPORT_FRACTION: f64 = 0.12;
     pub const MAX_SAFE_VIEWPORT_FRACTION: f64 = 0.15;
     pub const MIN_STEP_POINTS: f64 = 16.0;
@@ -164,16 +162,6 @@ impl ScrollingCaptureAutoScrollPolicy {
         (posted_distance_points.abs() * scale * sign).round() as i32
     }
 
-    pub fn is_commit_frame_eligible(
-        captured_at_ms: u64,
-        last_synthetic_event_ms: Option<u64>,
-    ) -> bool {
-        match last_synthetic_event_ms {
-            Some(ts) => captured_at_ms > ts,
-            None => true,
-        }
-    }
-
     pub fn stitch_action(
         update: &StitchUpdate,
         consecutive_no_movement_count: u32,
@@ -211,19 +199,6 @@ impl ScrollingCaptureAutoScrollPolicy {
         } else {
             AutoScrollStitchAction::RetryCommit
         }
-    }
-
-    pub fn should_take_smaller_follow_up_step(
-        accepted_delta_pixels: u32,
-        expected_signed_delta_pixels: Option<i32>,
-    ) -> bool {
-        let Some(expected) = expected_signed_delta_pixels.map(|v| v.unsigned_abs()) else {
-            return false;
-        };
-        if expected <= 24 {
-            return false;
-        }
-        accepted_delta_pixels < (expected / 2).max(18)
     }
 }
 
@@ -312,16 +287,6 @@ impl ScrollingCaptureAutoScrollController {
         self.boundary_confirmation_count
     }
 
-    pub fn is_driving(&self) -> bool {
-        self.stop_reason != AutoScrollStopReason::CancelRequested
-            && (self.phase != AutoScrollPhase::Idle
-                || self.stop_reason == AutoScrollStopReason::FinishRequested)
-    }
-
-    pub fn suppresses_manual_commit_loop(&self) -> bool {
-        self.phase != AutoScrollPhase::Idle
-    }
-
     pub fn can_begin_step(&self) -> bool {
         if self.stop_reason != AutoScrollStopReason::None {
             return false;
@@ -330,17 +295,6 @@ impl ScrollingCaptureAutoScrollController {
             AutoScrollPhase::Idle | AutoScrollPhase::DecidingNextAction => {
                 self.active_step.as_ref().is_none_or(|s| s.commit_requested)
             }
-            AutoScrollPhase::EmittingBoundedStep
-            | AutoScrollPhase::WaitingForSettle
-            | AutoScrollPhase::RequestingCommit
-            | AutoScrollPhase::WaitingForCommitResult => false,
-        }
-    }
-
-    pub fn is_idle_for_finish(&self) -> bool {
-        match self.phase {
-            AutoScrollPhase::Idle => true,
-            AutoScrollPhase::DecidingNextAction => self.stop_reason != AutoScrollStopReason::None,
             AutoScrollPhase::EmittingBoundedStep
             | AutoScrollPhase::WaitingForSettle
             | AutoScrollPhase::RequestingCommit
@@ -425,24 +379,6 @@ impl ScrollingCaptureAutoScrollController {
         }
     }
 
-    pub fn abort_active_step_without_commit(&mut self, generation: u64) -> bool {
-        if !self.matches_generation(generation) {
-            return false;
-        }
-        match self.phase {
-            AutoScrollPhase::EmittingBoundedStep
-            | AutoScrollPhase::WaitingForSettle
-            | AutoScrollPhase::RequestingCommit => {
-                self.active_step = None;
-                self.phase = AutoScrollPhase::Idle;
-                true
-            }
-            AutoScrollPhase::Idle
-            | AutoScrollPhase::WaitingForCommitResult
-            | AutoScrollPhase::DecidingNextAction => false,
-        }
-    }
-
     pub fn finish_emitting(&mut self, generation: u64) -> bool {
         if !self.matches_generation(generation)
             || self.phase != AutoScrollPhase::EmittingBoundedStep
@@ -495,31 +431,6 @@ impl ScrollingCaptureAutoScrollController {
         self.phase = AutoScrollPhase::WaitingForCommitResult;
         self.settled_commit_count += 1;
         true
-    }
-
-    pub fn is_frame_eligible(&self, captured_at_ms: u64, generation: u64) -> bool {
-        if !self.matches_generation(generation) {
-            return false;
-        }
-        ScrollingCaptureAutoScrollPolicy::is_commit_frame_eligible(
-            captured_at_ms,
-            self.active_step
-                .as_ref()
-                .and_then(|s| s.last_synthetic_event_ms),
-        )
-    }
-
-    pub fn note_rejected_stale_frame(&mut self) {
-        self.rejected_stale_frame_count += 1;
-    }
-
-    pub fn note_post_event_frame(&mut self, captured_at_ms: u64, generation: u64) {
-        if !self.is_frame_eligible(captured_at_ms, generation) {
-            return;
-        }
-        if let Some(step) = &mut self.active_step {
-            step.post_event_frame_count += 1;
-        }
     }
 
     pub fn expected_signed_delta_pixels(

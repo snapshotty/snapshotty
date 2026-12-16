@@ -221,15 +221,6 @@ pub fn system_keybindings() -> Vec<(String, String)> {
     out
 }
 
-/// Returns the owner of a conflicting system binding for `config`, if any.
-pub fn system_conflict_for(config: &ShortcutConfig) -> Option<String> {
-    let canon = canonical_for_config(config)?;
-    system_keybindings()
-        .into_iter()
-        .find(|(c, _)| *c == canon)
-        .map(|(_, owner)| owner)
-}
-
 fn custom_binding_paths() -> Vec<String> {
     gsettings(&["get", MEDIA_KEYS_SCHEMA, "custom-keybindings"])
         .map(|v| parse_gsettings_strings(&v))
@@ -1285,16 +1276,6 @@ impl SystemClipboard {
         })
         .map_err(|e| anyhow!("clipboard image write failed: {e}"))?;
         Ok(())
-    }
-
-    pub fn copy_png_bytes(png: &[u8]) -> Result<u64> {
-        if png.is_empty() {
-            bail!("empty PNG payload");
-        }
-        ensure_gdk_hook();
-        let before = CHANGE_COUNTER.load(Ordering::SeqCst);
-        Self::write_png(png)?;
-        Ok(Self::bump_after_write(before))
     }
 
     /// Copies `path` as a file (uri-list + GNOME copied-files) so it can be pasted in file managers.

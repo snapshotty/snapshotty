@@ -228,12 +228,6 @@ pub fn extension_state() -> Option<String> {
     None
 }
 
-pub fn extension_enabled_in_settings() -> bool {
-    run_capture("gnome-extensions", &["list", "--enabled"])
-        .map(|s| s.lines().any(|l| l.trim() == EXTENSION_UUID))
-        .unwrap_or(false)
-}
-
 pub struct ExtensionInstallOutcome {
     pub installed_to: PathBuf,
     pub enabled: bool,
@@ -282,14 +276,6 @@ pub fn install_and_enable_extension() -> Result<ExtensionInstallOutcome> {
         enabled: enabled && active,
         message,
     })
-}
-
-pub fn disable_extension() -> bool {
-    Command::new("gnome-extensions")
-        .args(["disable", EXTENSION_UUID])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
 }
 
 // ------------------------------------------------------------------ binaries, desktop entries
@@ -342,13 +328,6 @@ pub fn cli_link_status() -> CliLinkStatus {
         }
         None => CliLinkStatus::Linked(resolved),
     }
-}
-
-pub fn local_bin_on_path() -> bool {
-    let local = home_dir().join(".local/bin");
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d == local))
-        .unwrap_or(false)
 }
 
 /// Symlinks the `snapshotty` CLI into `~/.local/bin`.
@@ -440,15 +419,6 @@ pub fn ensure_desktop_entry() -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn url_scheme_registered() -> bool {
-    run_capture(
-        "xdg-mime",
-        &["query", "default", "x-scheme-handler/snapshotty"],
-    )
-    .map(|s| s.trim() == "snapshotty.desktop")
-    .unwrap_or(false)
-}
-
 pub fn set_url_scheme_handler(enabled: bool) -> Result<()> {
     if enabled {
         ensure_desktop_entry()?;
@@ -480,28 +450,6 @@ pub fn set_url_scheme_handler(enabled: bool) -> Result<()> {
 }
 
 // ------------------------------------------------------------------ health probes
-
-pub fn gst_element_available(name: &str) -> bool {
-    if gstreamer::init().is_err() {
-        return false;
-    }
-    gstreamer::ElementFactory::find(name).is_some()
-}
-
-pub fn camera_devices() -> Vec<String> {
-    let mut out: Vec<String> = fs::read_dir("/dev")
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    name.starts_with("video").then(|| format!("/dev/{name}"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out
-}
 
 /// Reads `version` of a desktop portal interface (e.g. `org.freedesktop.portal.ScreenCast`).
 pub fn portal_interface_version(interface: &str) -> Option<u32> {
@@ -621,11 +569,6 @@ pub fn system_conflicts_for(
         .filter(|(_, c)| c.matches(&config.key, config.modifiers))
         .map(|(label, _)| label.clone())
         .collect()
-}
-
-/// Opens a file/dir in the default file manager.
-pub fn open_path(path: &Path) {
-    let _ = Command::new("xdg-open").arg(path).spawn();
 }
 
 #[cfg(test)]

@@ -146,10 +146,6 @@ impl<'a> Plan<'a> {
     pub fn content_bottom(&self) -> usize {
         self.content_bottom
     }
-
-    pub fn sampled_content_row_count(&self) -> usize {
-        self.rows.len()
-    }
 }
 
 /// Whole-overlap offset confirmation over contrasty, non-chrome content rows.
@@ -193,35 +189,6 @@ impl ScrollingCaptureOffsetVerifier {
             column_end,
             Self::ROW_SAMPLES,
             Self::COLUMN_SAMPLES,
-        )
-    }
-
-    /// Builds a verification plan with an explicit fade depth masked as extra footer.
-    #[allow(clippy::too_many_arguments)]
-    pub fn plan_with_fade<'a>(
-        previous: &'a LumaPlane,
-        current: &'a LumaPlane,
-        header_height: usize,
-        footer_height: usize,
-        fade_depth: usize,
-        column_start: usize,
-        column_end: Option<usize>,
-    ) -> Option<Plan<'a>> {
-        let usable = previous
-            .height
-            .saturating_sub(header_height + footer_height);
-        let masked_footer = if fade_depth > 0 && usable > 0 {
-            footer_height + fade_depth.min(usable / 3)
-        } else {
-            footer_height
-        };
-        Self::plan(
-            previous,
-            current,
-            header_height,
-            masked_footer,
-            column_start,
-            column_end,
         )
     }
 

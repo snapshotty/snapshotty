@@ -80,8 +80,6 @@ pub struct DiagnosticLogger {
 static GLOBAL_LOGGER: OnceLock<DiagnosticLogger> = OnceLock::new();
 
 impl DiagnosticLogger {
-    pub const DEFAULT_RETENTION_DAYS: u32 = 3;
-
     pub fn global() -> &'static Self {
         GLOBAL_LOGGER.get_or_init(|| Self::new(SnapshottyPaths::resolve().logs_dir(), true))
     }

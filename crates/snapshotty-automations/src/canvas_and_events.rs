@@ -652,7 +652,6 @@ impl AutomationEventLimits {
     pub const BURST_LIMIT: usize = 30;
     pub const BURST_WINDOW: Duration = Duration::from_secs(60);
     pub const OWN_FILE_MEMORY: Duration = Duration::from_secs(600);
-    pub const CLIPBOARD_POLL_INTERVAL: Duration = Duration::from_secs(1);
     pub const FOLDER_COALESCE_DELAY: Duration = Duration::from_millis(400);
     pub const FOLDER_STABILITY_DELAY: Duration = Duration::from_millis(600);
     pub const FOLDER_MAX_SETTLE_TIME: Duration = Duration::from_secs(600);
@@ -1372,20 +1371,6 @@ impl AutomationEventDispatcher {
         self
     }
 
-    pub fn with_limits(
-        mut self,
-        max_concurrent: usize,
-        max_pending: usize,
-        burst_limit: usize,
-        burst_window: Duration,
-    ) -> Self {
-        self.max_concurrent = max_concurrent;
-        self.max_pending = max_pending;
-        self.burst_limit = burst_limit;
-        self.burst_window = burst_window;
-        self
-    }
-
     pub fn with_on_burst_paused<F>(mut self, callback: F) -> Self
     where
         F: Fn(Uuid) + Send + Sync + 'static,
@@ -1398,16 +1383,6 @@ impl AutomationEventDispatcher {
         self.state.lock().unwrap().running.len()
     }
 
-    pub fn active_jobs(&self) -> Vec<AutomationEventJob> {
-        self.state
-            .lock()
-            .unwrap()
-            .running
-            .values()
-            .cloned()
-            .collect()
-    }
-
     pub fn pending_count(&self, automation_id: Uuid) -> usize {
         self.state
             .lock()
@@ -1415,11 +1390,6 @@ impl AutomationEventDispatcher {
             .queues
             .get(&automation_id)
             .map_or(0, VecDeque::len)
-    }
-
-    pub fn is_idle(&self) -> bool {
-        let st = self.state.lock().unwrap();
-        st.running.is_empty() && st.queues.is_empty()
     }
 
     pub fn paused_automation_ids(&self) -> BTreeSet<Uuid> {
@@ -1613,13 +1583,6 @@ impl AutomationEventMonitor {
 
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Relaxed)
-    }
-
-    pub fn set_paused(&self, paused: bool) {
-        self.paused.store(paused, Ordering::Relaxed);
-        if paused {
-            self.dispatcher.cancel_pending(None);
-        }
     }
 
     pub fn record_burst_pause(&self, store: &AutomationStore, id: Uuid) {

@@ -59,14 +59,6 @@ impl AgentCliKind {
         }
     }
 
-    pub fn supported_efforts(self) -> &'static [&'static str] {
-        match self {
-            Self::Claude => &["low", "medium", "high", "max"],
-            Self::Codex => &["minimal", "low", "medium", "high", "xhigh"],
-            Self::OpenCode => &["low", "medium", "high"],
-        }
-    }
-
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" | "claude-code" => Some(Self::Claude),
@@ -1354,7 +1346,6 @@ impl Default for LocalOllamaProvider {
 
 impl LocalOllamaProvider {
     pub const DEFAULT_BASE_URL: &'static str = "http://127.0.0.1:11434";
-    pub const CHAT_COMPLETIONS_PATH: &'static str = "/v1/chat/completions";
     pub const TAGS_PATH: &'static str = "/api/tags";
     pub const LOCAL_ENDPOINT_ID: Uuid = Uuid::from_u128(0x534E_4150_4C49_4C4F_4341_4C5F_4F4C_4C41);
 
@@ -1621,13 +1612,6 @@ impl AgentCliDetector {
             binary_path,
             version,
         })
-    }
-
-    pub fn detect_all(&self) -> Vec<DetectedCli> {
-        AgentCliKind::ALL
-            .into_iter()
-            .filter_map(|kind| self.detect(kind))
-            .collect()
     }
 
     /// Reads `<binary> --version` in an isolated process group with bounded timeout.
@@ -2735,11 +2719,6 @@ impl MockScriptTurn {
             session_id: None,
         }
     }
-
-    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
-        self.session_id = Some(session_id.into());
-        self
-    }
 }
 
 /// Deterministic offline provider for automated tests and debug runs.
@@ -2771,11 +2750,6 @@ impl MockAgentProvider {
 
     pub fn with_remote_destination(mut self, dest: AgentRemoteDestination) -> Self {
         self.remote_dest = Some(dest);
-        self
-    }
-
-    pub fn with_vision(mut self, vision_enabled: bool) -> Self {
-        self.vision_enabled = vision_enabled;
         self
     }
 

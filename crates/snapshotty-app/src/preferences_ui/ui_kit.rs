@@ -416,12 +416,6 @@ pub fn primary_button(label: &str) -> gtk4::Button {
     b
 }
 
-pub fn destructive_button(label: &str) -> gtk4::Button {
-    let b = gtk4::Button::with_label(label);
-    b.add_css_class("snapshotty-pill-destructive");
-    b
-}
-
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk4::Button {
     let b = gtk4::Button::from_icon_name(icon);
     b.add_css_class("snapshotty-squircle");
@@ -487,18 +481,6 @@ pub fn debounce<A: 'static>(delay_ms: u64, f: impl Fn(A) + 'static) -> impl Fn(A
         });
         *pending.borrow_mut() = Some(id);
     }
-}
-
-/// Runs blocking work on a worker thread and delivers the result on the GTK main loop.
-pub fn run_bg<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
-    done: impl FnOnce(T) + 'static,
-) {
-    glib::spawn_future_local(async move {
-        if let Ok(value) = gio::spawn_blocking(work).await {
-            done(value);
-        }
-    });
 }
 
 /// Case-insensitive subsequence fuzzy score (higher is better); `None` if not matching.

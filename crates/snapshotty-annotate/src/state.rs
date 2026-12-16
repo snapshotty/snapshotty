@@ -9,8 +9,8 @@ use snapshotty_measure::{
     MeasureAxis, MeasureEdgeScanner, MeasurePixel, MeasureRaster, MeasureUnit,
 };
 use snapshotty_media::{
-    ForegroundAutoCropDecision, ForegroundCutoutService, OcrLine, OcrTextBlock, OcrWord,
-    SensitiveCategory, SensitiveDataDetector, VisualRedactionDetector,
+    OcrLine, OcrTextBlock, OcrWord, SensitiveCategory, SensitiveDataDetector,
+    VisualRedactionDetector,
 };
 use uuid::Uuid;
 
@@ -18,8 +18,8 @@ use crate::adjustments::{AnnotateImageAdjustmentRenderer, ImageAdjustments};
 use crate::background::{CanvasEffects, MockupPreset, MockupTransform};
 use crate::models::{
     AnnotationCreationContext, AnnotationFactory, AnnotationItem, AnnotationKind,
-    AnnotationProperties, ArrowGeometry, ArrowStyle, BlurType, EmbeddedImageItem, MeasureGeometry,
-    StampAnnotation, TranslatedTextBlock, TranslationCoverStyle, TranslationTextAlignment,
+    AnnotationProperties, ArrowGeometry, ArrowStyle, BlurType, MeasureGeometry,
+    TranslatedTextBlock, TranslationCoverStyle, TranslationTextAlignment,
 };
 use crate::renderer::{AnnotateExporter, AnnotateRenderSnapshot, EditorMode};
 
@@ -1796,15 +1796,6 @@ fn wcag_contrast(a: Color, b: Color) -> f64 {
 pub struct AnnotateAutoTranslateLayout;
 
 impl AnnotateAutoTranslateLayout {
-    pub fn fit_font_size(
-        text: &str,
-        bounds: Rect,
-        preferred_font_size: f64,
-        allows_growth: bool,
-    ) -> (f64, Rect) {
-        TranslatedTextBlock::fit_text_layout(text, bounds, preferred_font_size, allows_growth)
-    }
-
     pub fn build_block(
         source_image: &RgbaImage,
         logical_size: Size,
@@ -2051,11 +2042,6 @@ impl AnnotateState {
         self.redo_stack.clear();
     }
 
-    pub fn push_image_adjustments_undo(&mut self, previous: ImageAdjustments) {
-        self.undo_stack.push(UndoEntry::ImageAdjustments(previous));
-        self.redo_stack.clear();
-    }
-
     fn apply_undo_entry(&mut self, entry: UndoEntry) -> UndoEntry {
         match entry {
             UndoEntry::Annotations(saved) => {
@@ -2253,16 +2239,6 @@ impl AnnotateState {
         self.push_annotations_undo();
         let moved = self.annotations[idx].translated_by(dx, dy);
         self.annotations[idx] = moved;
-        true
-    }
-
-    pub fn resize_annotation(&mut self, id: Uuid, new_bounds: Rect) -> bool {
-        let Some(idx) = self.annotations.iter().position(|a| a.id == id) else {
-            return false;
-        };
-        self.push_annotations_undo();
-        let resized = self.annotations[idx].applying_resize_bounds(new_bounds);
-        self.annotations[idx] = resized;
         true
     }
 
@@ -2758,47 +2734,6 @@ impl AnnotateState {
     // Image Adjustments & Foreground Subject Cutout
     // =========================================================================
 
-    pub fn set_image_adjustments(&mut self, adjustments: ImageAdjustments) {
-        self.image_adjustments = adjustments.clamped();
-    }
-
-    pub fn commit_image_adjustments(&mut self, new_adjustments: ImageAdjustments) {
-        let prev = self.image_adjustments;
-        let clamped = new_adjustments.clamped();
-        if prev != clamped {
-            self.push_image_adjustments_undo(prev);
-            self.image_adjustments = clamped;
-        }
-    }
-
-    pub fn extract_subject_cutout(
-        &mut self,
-        models_dir: Option<&Path>,
-    ) -> Result<ForegroundAutoCropDecision> {
-        let base = self
-            .original_source_image
-            .clone()
-            .unwrap_or_else(|| self.source_image.clone());
-        let dyn_img = DynamicImage::ImageRgba8(base.clone());
-        let result = ForegroundCutoutService::extract_foreground(&dyn_img, models_dir)?;
-
-        self.push_image_transform_undo();
-        if self.original_source_image.is_none() {
-            self.original_source_image = Some(base);
-        }
-        self.cutout_image = Some(result.image);
-        self.has_subject_cutout = true;
-        Ok(result.auto_crop)
-    }
-
-    pub fn set_subject_cutout_enabled(&mut self, enabled: bool) -> bool {
-        if enabled && self.cutout_image.is_none() {
-            return false;
-        }
-        self.has_subject_cutout = enabled;
-        true
-    }
-
     // =========================================================================
     // Measure, Highlighter Snap, Redact & Translate Helpers
     // =========================================================================
@@ -2914,45 +2849,6 @@ impl AnnotateState {
         }
     }
 
-    pub fn apply_translated_blocks(
-        &mut self,
-        entries: &[(OcrTextBlock, String)],
-        target_language: &str,
-        font_name: Option<String>,
-    ) -> Vec<Uuid> {
-        if entries.is_empty() {
-            return Vec::new();
-        }
-        let img = self.displayed_source_image();
-        let group_id = Uuid::new_v4();
-        let mut base_props = self.creation_context.properties.clone();
-        if let Some(fname) = font_name {
-            base_props.font_name = fname;
-        }
-        self.push_annotations_undo();
-        let mut created = Vec::with_capacity(entries.len());
-        for (block, translated) in entries {
-            let (t_block, grown_bounds, props) = AnnotateAutoTranslateLayout::build_block(
-                &img,
-                self.source_logical_size,
-                block,
-                translated,
-                target_language,
-                group_id,
-                &base_props,
-            );
-            let item =
-                AnnotationItem::new(AnnotationKind::Translation(t_block), grown_bounds, props);
-            created.push(item.id);
-            self.annotations.push(item);
-        }
-        if let Some(&last) = created.last() {
-            self.selected_annotation_ids = created.iter().copied().collect();
-            self.selected_annotation_id = Some(last);
-        }
-        created
-    }
-
     // =========================================================================
     // Combine Mode Helpers
     // =========================================================================
@@ -2997,32 +2893,6 @@ impl AnnotateState {
         self.annotations.push(item);
         self.select_single(Some(id));
         id
-    }
-
-    pub fn add_stamp(&mut self, stamp: StampAnnotation, bounds: Rect, opacity: f64) -> Uuid {
-        let mut props = self.creation_context.properties.clone();
-        props.opacity = AnnotationProperties::clamped_opacity(opacity);
-        let item = AnnotationItem::new(AnnotationKind::Stamp(stamp), bounds.standardized(), props);
-        self.add_annotation(item)
-    }
-
-    pub fn add_embedded_image_item_metadata(
-        &self,
-        asset_id: Uuid,
-        bounds: Rect,
-    ) -> Option<EmbeddedImageItem> {
-        let img = self.embedded_images.get(&asset_id)?;
-        let mut png_bytes = Vec::new();
-        let mut cursor = std::io::Cursor::new(&mut png_bytes);
-        DynamicImage::ImageRgba8(img.clone())
-            .write_to(&mut cursor, image::ImageFormat::Png)
-            .ok()?;
-        Some(EmbeddedImageItem {
-            id: Uuid::new_v4(),
-            asset_id,
-            bounds,
-            image_data: png_bytes,
-        })
     }
 
     // =========================================================================

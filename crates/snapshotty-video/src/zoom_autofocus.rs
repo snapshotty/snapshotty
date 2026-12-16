@@ -247,14 +247,6 @@ impl ZoomSegment {
         self.zoom_type == ZoomType::Auto
     }
 
-    pub fn is_smart_auto_zoom(&self) -> bool {
-        self.zoom_type == ZoomType::Auto
-            && self
-                .smart_keyframes
-                .as_ref()
-                .is_some_and(|kf| !kf.is_empty())
-    }
-
     pub fn contains(&self, time: f64) -> bool {
         time >= self.start_time && time < self.end_time()
     }
@@ -443,8 +435,6 @@ struct CanonicalCursorSample {
 pub struct VideoEditorAutoFocusEngine;
 
 impl VideoEditorAutoFocusEngine {
-    pub const DEFAULT_LOCK_THRESHOLD: f64 = 0.08;
-
     /// Builds a smooth camera path in recording source time for `segment`.
     ///
     /// Implements adaptive motion dead-zone (`1.0 - 0.45 * motion`), cursor-speed clamp

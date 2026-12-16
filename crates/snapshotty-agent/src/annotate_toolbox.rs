@@ -1094,10 +1094,6 @@ impl AnnotateAgentToolbox<'_> {
         &self.analysis
     }
 
-    pub fn set_analysis(&mut self, analysis: AnnotateAgentImageAnalysis) {
-        self.analysis = analysis;
-    }
-
     /// Starts a new prompt turn so all mutations in this turn share one atomic undo entry.
     pub fn begin_run(&mut self) {
         self.did_record_undo = false;
@@ -1118,30 +1114,6 @@ impl AnnotateAgentToolbox<'_> {
                 state.selected_annotation_id = filtered.last().copied();
             });
         }
-    }
-
-    /// Reverts any `set_canvas` changes performed during the current run.
-    pub fn revert_canvas_changes(&mut self) -> bool {
-        if let Some(prev) = self.canvas_before_run.take() {
-            self.state.with_mut(|state| {
-                state.effects = prev;
-            });
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Rolls back all annotation and canvas mutations made during the current run in one step.
-    pub fn undo_last_run(&mut self) -> bool {
-        let mut reverted = false;
-        if self.did_record_undo {
-            reverted |= self.state.with_mut(AnnotateState::undo);
-            self.did_record_undo = false;
-        }
-        reverted |= self.revert_canvas_changes();
-        self.sync_annotation_refs();
-        reverted
     }
 
     fn ensure_undo_checkpoint(&mut self) {

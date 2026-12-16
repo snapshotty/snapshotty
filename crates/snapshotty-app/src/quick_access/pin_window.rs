@@ -161,13 +161,6 @@ impl QuickAccessPinManager {
     pub fn active_count(&self) -> usize {
         self.windows.borrow().len()
     }
-
-    pub fn close_all(&self) {
-        let active: Vec<Rc<QuickAccessPinWindow>> = self.windows.borrow_mut().drain(..).collect();
-        for win in active {
-            win.close();
-        }
-    }
 }
 
 /// Borderless floating GTK4 reference window titled `"Snapshotty Pin"` supporting smooth zoom

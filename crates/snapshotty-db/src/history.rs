@@ -291,26 +291,6 @@ impl CaptureHistoryStore {
         })
     }
 
-    pub fn update_file_path(&self, id: Uuid, new_path: &Path) -> Result<bool> {
-        let id_str = id.to_string();
-        let new_path_str = new_path.to_string_lossy().into_owned();
-        let new_name = new_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
-        let updated_at = format_utc(Utc::now());
-        self.db.with_conn(|conn| {
-            let changed = conn.execute(
-                "UPDATE capture_history_records
-                 SET file_path = ?1, file_name = ?2, updated_at = ?3
-                 WHERE id = ?4",
-                params![new_path_str, new_name, updated_at, id_str],
-            )?;
-            Ok(changed > 0)
-        })
-    }
-
     pub fn update_file_path_by_old_path(&self, old_path: &Path, new_path: &Path) -> Result<usize> {
         let old_path_str = old_path.to_string_lossy().into_owned();
         let new_path_str = new_path.to_string_lossy().into_owned();
@@ -847,18 +827,6 @@ impl HistoryThumbnailGenerator {
         Ok(())
     }
 
-    pub fn total_thumbnail_size(&self) -> u64 {
-        let Ok(entries) = std::fs::read_dir(&self.thumbnails_dir) else {
-            return 0;
-        };
-        entries
-            .flatten()
-            .filter_map(|e| e.metadata().ok())
-            .filter(|m| m.is_file())
-            .map(|m| m.len())
-            .sum()
-    }
-
     pub fn clear_all_thumbnails(&self, store: Option<&CaptureHistoryStore>) -> Result<usize> {
         let mut removed = 0usize;
         if self.thumbnails_dir.exists() {
@@ -1115,27 +1083,6 @@ impl CaptureHistoryRetentionService {
             deleted_thumbnails,
             ..RetentionSweepReport::default()
         })
-    }
-
-    /// Deletes all history records, thumbnails, and editor session sidecars while leaving
-    /// original capture files untouched.
-    pub fn clear_all_history(
-        &self,
-        store: &CaptureHistoryStore,
-        thumbnails: &HistoryThumbnailGenerator,
-        paths: &SnapshottyPaths,
-    ) -> Result<()> {
-        store.clear_all()?;
-        thumbnails.clear_all_thumbnails(Some(store))?;
-        let ann_dir = paths.annotation_sessions_dir();
-        if ann_dir.exists() {
-            let _ = std::fs::remove_dir_all(&ann_dir);
-        }
-        let vid_dir = paths.video_editor_sessions_dir();
-        if vid_dir.exists() {
-            let _ = std::fs::remove_dir_all(&vid_dir);
-        }
-        Ok(())
     }
 
     /// Thumbnails are named `<UUID>` or `<UUID>-<cache signature>`.

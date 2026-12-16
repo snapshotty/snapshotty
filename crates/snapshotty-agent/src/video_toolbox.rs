@@ -184,11 +184,6 @@ impl VideoEditorAgentAnalyzer {
         Self::default()
     }
 
-    pub fn with_audio_override(mut self, activity: AudioActivity) -> Self {
-        self.audio_override = Some(activity);
-        self
-    }
-
     pub fn set_cached_pcm(&mut self, path: PathBuf, samples: Vec<f32>) {
         self.pcm_cache.insert(path, samples);
     }

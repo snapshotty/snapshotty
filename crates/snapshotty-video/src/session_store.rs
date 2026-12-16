@@ -222,16 +222,6 @@ impl VideoEditorSessionStore {
         }
     }
 
-    pub fn committed_source_snapshot_path(
-        &self,
-        target_path: &Path,
-        source_path: &Path,
-    ) -> PathBuf {
-        let hash = Self::path_hash(&Self::normalized_path(target_path));
-        self.session_directory(&hash)
-            .join(Self::source_snapshot_file_name(source_path))
-    }
-
     /// Loads the saved session only if `manifest.json` is valid, `source_signature` matches
     /// the current media file on disk, and the private source snapshot file exists.
     pub fn load(&self, media_path: &Path) -> Option<VideoEditorSessionData> {
@@ -431,13 +421,6 @@ impl VideoEditorSessionStore {
         let dir = self.session_directory(&hash);
         if dir.exists() {
             fs::remove_dir_all(&dir)?;
-        }
-        Ok(())
-    }
-
-    pub fn delete_all_sessions(&self) -> Result<()> {
-        if self.root_directory.exists() {
-            fs::remove_dir_all(&self.root_directory)?;
         }
         Ok(())
     }

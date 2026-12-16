@@ -62,10 +62,6 @@ impl ModifierMask {
         }
         out
     }
-
-    pub fn from_toml_strings(modifiers: &[String]) -> Result<Self, String> {
-        parse_toml_modifiers(modifiers)
-    }
 }
 
 impl BitOr for ModifierMask {
@@ -331,16 +327,6 @@ impl GlobalShortcutKind {
         matches!(
             self,
             Self::Fullscreen | Self::Area | Self::RepeatArea | Self::Recording
-        )
-    }
-
-    pub fn is_recording_session_scoped(self) -> bool {
-        matches!(
-            self,
-            Self::PauseResumeRecording
-                | Self::TogglePenRecording
-                | Self::RestartRecording
-                | Self::DeleteRecording
         )
     }
 
@@ -1206,40 +1192,6 @@ impl ShortcutValidationService {
         ShortcutValidationDecision::Accept(None)
     }
 
-    pub fn validate_annotate_action_shortcut(
-        prefs: &ShortcutPreferences,
-        kind: AnnotateActionShortcutKind,
-        candidate: Option<&ShortcutConfig>,
-    ) -> ShortcutValidationDecision {
-        let Some(config) = candidate else {
-            return ShortcutValidationDecision::Accept(None);
-        };
-
-        if let Some(conflict) = Self::conflicting_annotate_action(prefs, config, Some(kind)) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by {}", conflict.display_name()),
-                swap_proposal: Some(ShortcutSwapProposal {
-                    owner: ShortcutOwner::AnnotateAction(conflict),
-                    value: ShortcutValue::Combo(config.clone()),
-                }),
-            });
-        }
-
-        if let Some(conflict) = Self::conflicting_global(prefs, config, None) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by {}", conflict.display_name()),
-                swap_proposal: Some(ShortcutSwapProposal {
-                    owner: ShortcutOwner::Global(conflict),
-                    value: ShortcutValue::Combo(config.clone()),
-                }),
-            });
-        }
-
-        ShortcutValidationDecision::Accept(None)
-    }
-
     pub fn validate_video_editor_action_shortcut(
         prefs: &ShortcutPreferences,
         kind: VideoEditorActionShortcutKind,
@@ -1357,118 +1309,6 @@ impl ShortcutValidationService {
                 });
             }
         }
-        ShortcutValidationDecision::Accept(None)
-    }
-
-    pub fn validate_overlay_shortcut(
-        prefs: &ShortcutPreferences,
-        system_conflicts: &[String],
-        kind: OverlayShortcutKind,
-        candidate: Option<&ShortcutConfig>,
-    ) -> ShortcutValidationDecision {
-        let Some(config) = candidate else {
-            return ShortcutValidationDecision::Accept(None);
-        };
-        if config.modifiers.is_empty() {
-            return ShortcutValidationDecision::Accept(None);
-        }
-
-        if let Some(conflict) = Self::conflicting_global(prefs, config, None) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by {}", conflict.display_name()),
-                swap_proposal: None,
-            });
-        }
-
-        if let Some(conflict) = Self::conflicting_annotate_action(prefs, config, None) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by {} in Annotate", conflict.display_name()),
-                swap_proposal: None,
-            });
-        }
-
-        for other in OverlayShortcutKind::ALL {
-            if other == kind {
-                continue;
-            }
-            if let Some(other_cfg) = prefs.overlay_shortcut(other)
-                && !other_cfg.modifiers.is_empty()
-                && other_cfg == config
-            {
-                return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                    severity: ShortcutValidationSeverity::Error,
-                    message: format!("Already used by {}", other.display_name()),
-                    swap_proposal: None,
-                });
-            }
-        }
-
-        if let Some(sys) = system_conflicts.first() {
-            return ShortcutValidationDecision::Accept(Some(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Warning,
-                message: format!("Conflicts with system shortcut: {sys}"),
-                swap_proposal: None,
-            }));
-        }
-
-        ShortcutValidationDecision::Accept(None)
-    }
-
-    pub fn validate_automation_shortcut(
-        prefs: &ShortcutPreferences,
-        automations: &[AutomationShortcutBinding],
-        automation_id: &str,
-        candidate: Option<&ShortcutConfig>,
-    ) -> ShortcutValidationDecision {
-        let Some(config) = candidate else {
-            return ShortcutValidationDecision::Accept(None);
-        };
-
-        if config.modifiers.is_empty() {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: "Automation shortcut requires at least one modifier".to_string(),
-                swap_proposal: None,
-            });
-        }
-
-        if let Some(conflict) = Self::conflicting_global(prefs, config, None) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by {}", conflict.display_name()),
-                swap_proposal: None,
-            });
-        }
-
-        if let Some(auto) = Self::conflicting_automation(automations, config, Some(automation_id)) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by automation '{}'", auto.name),
-                swap_proposal: None,
-            });
-        }
-
-        if let Some(conflict) = Self::conflicting_annotate_action(prefs, config, None) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!("Already used by {} in Annotate", conflict.display_name()),
-                swap_proposal: None,
-            });
-        }
-
-        if let Some(conflict) = Self::conflicting_video_editor_action(prefs, config, None) {
-            return ShortcutValidationDecision::Reject(ShortcutValidationIssue {
-                severity: ShortcutValidationSeverity::Error,
-                message: format!(
-                    "Already used by {} in Video Editor",
-                    conflict.display_name()
-                ),
-                swap_proposal: None,
-            });
-        }
-
         ShortcutValidationDecision::Accept(None)
     }
 

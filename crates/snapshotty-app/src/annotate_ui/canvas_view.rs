@@ -13,12 +13,10 @@ use snapshotty_annotate::{
     AnnotateImageAdjustmentRenderer, AnnotateRenderSnapshot, AnnotateState,
     AnnotationCreationContext, AnnotationFactory, AnnotationItem, AnnotationKind,
     AnnotationRenderer, BackgroundStyle, CombineDropEdge, CombineDropResolver, CombineDropResult,
-    CutOutMode, CutOutOrientation, EditorMode, ImageAlignment, StampAnnotation, StampContent,
-    TextStyle,
+    CutOutMode, CutOutOrientation, EditorMode, ImageAlignment, TextStyle,
 };
 use snapshotty_config::AnnotationToolType;
 use snapshotty_core::{Color, Point, Rect, Size};
-use snapshotty_measure::MeasureAxis;
 use snapshotty_media::{OcrLine, OcrService, OcrTextBlock, OcrWord};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -57,17 +55,6 @@ pub fn lock_state(state: &Arc<Mutex<AnnotateState>>) -> MutexGuard<'_, AnnotateS
 pub fn decode_image_file(path: &Path) -> Result<RgbaImage> {
     let img = image::open(path).map_err(|e| anyhow!("Could not open {}: {e}", path.display()))?;
     Ok(img.to_rgba8())
-}
-
-pub fn texture_from_rgba(img: &RgbaImage) -> gdk::MemoryTexture {
-    let bytes = glib::Bytes::from(img.as_raw().as_slice());
-    gdk::MemoryTexture::new(
-        img.width() as i32,
-        img.height() as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &bytes,
-        (img.width() * 4) as usize,
-    )
 }
 
 /// Scales OCR pixel geometry into logical (point) coordinates.
@@ -449,11 +436,6 @@ struct TextEditSession {
     css: gtk4::CssProvider,
 }
 
-#[derive(Debug, Clone)]
-pub struct CropUiState {
-    pub active: bool,
-}
-
 type ChangeListener = Rc<dyn Fn(ChangeKind)>;
 
 pub struct EditorCore {
@@ -739,10 +721,6 @@ impl EditorCore {
         });
     }
 
-    pub fn pointer_image_point(&self) -> Point {
-        self.pointer.get()
-    }
-
     /// Final composited output for export / clipboard / agent vision.
     pub fn export_image(&self) -> Result<RgbaImage> {
         self.commit_text_edit();
@@ -814,15 +792,6 @@ impl EditorCore {
 
     pub fn zoom_out(&self) {
         self.set_zoom_at(self.zoom() / 1.25, None);
-    }
-
-    pub fn zoom_actual(&self) {
-        let mut v = self.view.borrow_mut();
-        v.zoom = 1.0;
-        v.pan = Point::ZERO;
-        v.fit = false;
-        drop(v);
-        self.notify(ChangeKind::Ui);
     }
 
     pub fn zoom_fit(&self) {
@@ -1005,27 +974,6 @@ impl EditorCore {
         Ok(self.add_embedded_image(img, at))
     }
 
-    /// Adds a stamp annotation at the given point using the current creation context.
-    pub fn add_stamp_at(&self, content: StampContent, at: Point) {
-        let (size, opacity, sticker) = {
-            let st = self.lock();
-            (
-                st.creation_context.stamp_size,
-                st.creation_context.stamp_opacity,
-                st.creation_context
-                    .stamp
-                    .as_ref()
-                    .map(|s| s.is_sticker_style)
-                    .unwrap_or(true),
-            )
-        };
-        let bounds = StampAnnotation::bounds_for_size(&content, size, at);
-        let stamp = StampAnnotation::new(content, sticker);
-        self.mutate(ChangeKind::Annotations, |st| {
-            st.add_stamp(stamp, bounds, opacity)
-        });
-    }
-
     // -------------------------------------------------------------------------
     // Crop / cut-out
     // -------------------------------------------------------------------------
@@ -1041,21 +989,6 @@ impl EditorCore {
         if ok {
             self.view.borrow_mut().fit = true;
         }
-        self.finish_crop_tool();
-    }
-
-    pub fn cancel_crop(&self) {
-        {
-            let mut st = self.lock();
-            st.is_crop_active = false;
-        }
-        self.finish_crop_tool();
-    }
-
-    pub fn reset_crop(&self) {
-        self.mutate(ChangeKind::Base, |st| {
-            st.clear_crop();
-        });
         self.finish_crop_tool();
     }
 
@@ -1309,24 +1242,12 @@ impl EditorCore {
         self.canvas.set_cursor_from_name(Some(name));
     }
 
-    pub fn set_space_down(&self, down: bool) {
-        if self.space_down.get() != down {
-            self.space_down.set(down);
-            self.update_cursor(None);
-        }
-    }
-
     pub fn is_pointer_busy(&self) -> bool {
         !matches!(*self.drag.borrow(), Drag::None)
     }
 
     pub fn start_eyedropper(&self, cb: impl Fn(Color) + 'static) {
         *self.pointer_mode.borrow_mut() = PointerMode::Eyedropper(Rc::new(cb));
-        self.update_cursor(None);
-    }
-
-    pub fn start_area_pick(&self, cb: impl Fn(Rect) + 'static) {
-        *self.pointer_mode.borrow_mut() = PointerMode::Area(Rc::new(cb));
         self.update_cursor(None);
     }
 
@@ -2935,12 +2856,4 @@ pub fn texture_to_rgba(tex: &gdk::Texture) -> Option<RgbaImage> {
         out.extend_from_slice(bytes.get(start..start + w * 4)?);
     }
     RgbaImage::from_raw(w as u32, h as u32, out)
-}
-
-pub fn measure_axis_label(axis: MeasureAxis) -> &'static str {
-    match axis {
-        MeasureAxis::Horizontal => "Horizontal",
-        MeasureAxis::Vertical => "Vertical",
-        MeasureAxis::Both => "Both",
-    }
 }

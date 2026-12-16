@@ -73,10 +73,6 @@ impl PreviewTruthState {
         }
     }
 
-    pub fn prefers_live_viewport(self) -> bool {
-        matches!(self, Self::LiveSynced | Self::LiveAhead)
-    }
-
     pub fn description(self) -> &'static str {
         match self {
             Self::Ready => "Press Start Capture to begin",
@@ -332,11 +328,7 @@ pub enum StitchSafety {
     Unsafe(String),
 }
 
-impl StitchSafety {
-    pub fn is_unsafe(&self) -> bool {
-        matches!(self, Self::Unsafe(_))
-    }
-}
+impl StitchSafety {}
 
 /// Outcome of submitting a frame to [`crate::ScrollingCaptureStitcher`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -523,62 +515,6 @@ impl ScrollingCaptureSessionMetrics {
         }
     }
 
-    pub fn had_activity(&self) -> bool {
-        self.scroll_event_count > 0
-            || self.live_preview_start_attempts > 0
-            || self.live_preview_frame_count > 0
-            || self.preview_truth_live_ahead_count > 0
-            || self.refresh_attempt_count > 0
-            || self.finalizing_start_count > 0
-            || self.pre_start_escape_cancel_count > 0
-    }
-
-    pub fn record_scroll_event(&mut self, delta_y: f64) {
-        self.scroll_event_count += 1;
-        self.total_scroll_distance_points += delta_y;
-    }
-
-    pub fn record_live_preview_start(&mut self, success: bool) {
-        self.live_preview_start_attempts += 1;
-        if !success {
-            self.live_preview_start_failures += 1;
-        }
-    }
-
-    pub fn record_live_preview_fallback_activation(&mut self) {
-        self.live_preview_fallback_activations += 1;
-    }
-
-    pub fn record_live_preview_failure(&mut self) {
-        self.live_preview_failure_count += 1;
-        self.live_preview_fallback_activations += 1;
-    }
-
-    pub fn record_live_preview_frame_published(
-        &mut self,
-        timestamp_ms: u64,
-        publish_duration_ms: u64,
-    ) {
-        self.live_preview_frame_count += 1;
-        self.live_preview_publish_duration_total_ms += publish_duration_ms;
-        if let Some(prev_ms) = self.last_live_preview_frame_ms {
-            let gap_ms = timestamp_ms.saturating_sub(prev_ms);
-            self.live_preview_gap_total_ms += gap_ms;
-            self.live_preview_gap_max_ms = self.live_preview_gap_max_ms.max(gap_ms);
-        }
-        self.last_live_preview_frame_ms = Some(timestamp_ms);
-    }
-
-    pub fn record_preview_truth_live_ahead(&mut self, lag_ms: u64) {
-        self.preview_truth_live_ahead_count += 1;
-        self.preview_truth_live_ahead_max_lag_ms =
-            self.preview_truth_live_ahead_max_lag_ms.max(lag_ms);
-    }
-
-    pub fn record_commit_scheduled(&mut self) {
-        self.commit_schedule_count += 1;
-    }
-
     pub fn record_commit_coalesced(&mut self) {
         self.commit_coalesced_count += 1;
     }
@@ -689,55 +625,6 @@ impl ScrollingCaptureSessionMetrics {
             self.matcher_confidence_total += debug.confidence;
             self.matcher_confidence_count += 1;
         }
-    }
-
-    pub fn record_refresh_failure(
-        &mut self,
-        reason: &str,
-        capture_duration_ms: u64,
-        stitch_duration_ms: u64,
-        total_duration_ms: u64,
-    ) {
-        self.refresh_attempt_count += 1;
-        self.refresh_failure_count += 1;
-        *self
-            .refresh_reason_counts
-            .entry(reason.to_string())
-            .or_insert(0) += 1;
-        self.refresh_capture_duration_total_ms += capture_duration_ms;
-        self.refresh_stitch_duration_total_ms += stitch_duration_ms;
-        self.refresh_duration_total_ms += total_duration_ms;
-    }
-
-    pub fn record_finalizing_started(&mut self, timestamp_ms: u64) {
-        self.finalizing_start_count += 1;
-        self.finalizing_started_at_ms = Some(timestamp_ms);
-    }
-
-    pub fn record_finalizing_completed(&mut self, timestamp_ms: u64) {
-        if let Some(started_ms) = self.finalizing_started_at_ms.take() {
-            self.finalizing_duration_total_ms += timestamp_ms.saturating_sub(started_ms);
-        }
-    }
-
-    pub fn record_finalizing_blocked_input(&mut self) {
-        self.finalizing_blocked_input_count += 1;
-    }
-
-    pub fn record_pre_start_escape_cancel(&mut self) {
-        self.pre_start_escape_cancel_count += 1;
-    }
-
-    pub fn record_auto_scroll_tick(&mut self) {
-        self.auto_scroll_tick_count += 1;
-    }
-
-    pub fn record_auto_scroll_settled_commit(&mut self) {
-        self.auto_scroll_settled_commit_count += 1;
-    }
-
-    pub fn record_auto_scroll_rejected_stale_frame(&mut self) {
-        self.auto_scroll_rejected_stale_frame_count += 1;
     }
 
     /// Formats a structured summary map suitable for diagnostic logging.
@@ -1049,14 +936,6 @@ impl ScrollingCaptureSessionModel {
         self.phase == ScrollingCapturePhase::Ready && !self.is_interaction_locked()
     }
 
-    pub fn can_cancel_session(&self) -> bool {
-        !self.is_interaction_locked()
-    }
-
-    pub fn can_finish_capture(&self) -> bool {
-        self.phase == ScrollingCapturePhase::Capturing && !self.is_interaction_locked()
-    }
-
     pub fn can_toggle_auto_scroll(&self) -> bool {
         !self.is_auto_scroll_stopping
             && crate::auto_scroll::ScrollingCaptureAutoScrollPolicy::can_toggle(
@@ -1064,27 +943,6 @@ impl ScrollingCaptureSessionModel {
                 self.accepted_frame_count,
                 self.is_auto_scrolling,
             )
-    }
-
-    pub fn is_showing_live_viewport(&self) -> bool {
-        self.phase == ScrollingCapturePhase::Capturing
-            && self.preview_image.is_none()
-            && self.preview_truth_state.prefers_live_viewport()
-            && self.live_preview_image.is_some()
-    }
-
-    pub fn active_preview_image(&self) -> Option<&RgbaImage> {
-        self.preview_image
-            .as_ref()
-            .or(self.live_preview_image.as_ref())
-    }
-
-    pub fn preview_truth_description(&self) -> &'static str {
-        self.preview_truth_state.description()
-    }
-
-    pub fn selection_guidance(&self) -> SelectionGuidance {
-        self.guidance_kind.guidance()
     }
 
     /// Recomputes `preview_truth_state` and `preview_commit_lag_ms` from timestamps.

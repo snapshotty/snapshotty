@@ -2,7 +2,7 @@ use cairo;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
-use snapshotty_core::{LiquidGlassEmphasis, LiquidGlassTokens, Radius, Rect};
+use snapshotty_core::Rect;
 use std::path::PathBuf;
 
 thread_local! {
@@ -266,69 +266,6 @@ pub fn build_liquid_glass_css(dark_mode: bool, glass: bool) -> String {
     )
 }
 
-/// Draws the 4-layer optical Liquid Glass surface onto a Cairo context.
-pub fn draw_liquid_glass_surface(
-    cr: &cairo::Context,
-    rect: Rect,
-    corner_radius: f64,
-    dark_mode: bool,
-    emphasis: LiquidGlassEmphasis,
-    hovered: bool,
-) {
-    rounded_rect_path(cr, rect.x, rect.y, rect.width, rect.height, corner_radius);
-
-    // Layer 1: Adaptive substrate
-    let sub_op = LiquidGlassTokens::substrate_opacity(emphasis, hovered, false);
-    let sub = LiquidGlassTokens::substrate_fill(dark_mode, sub_op);
-    cr.set_source_rgba(
-        sub.r,
-        sub.g,
-        sub.b,
-        sub.a.max(if dark_mode { 0.72 } else { 0.84 }),
-    );
-    let _ = cr.fill_preserve();
-
-    // Layer 2: Diagonal optical sheen
-    let sheen = cairo::LinearGradient::new(rect.x, rect.y, rect.max_x(), rect.max_y());
-    sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, if hovered { 0.14 } else { 0.09 });
-    sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.02);
-    let _ = cr.set_source(&sheen);
-    let _ = cr.fill();
-
-    // Layer 3: Leading & trailing radial caustic blooms
-    let lead = cairo::RadialGradient::new(
-        rect.x + 12.0,
-        rect.y + rect.height * 0.5,
-        2.0,
-        rect.x + 12.0,
-        rect.y + rect.height * 0.5,
-        30.0,
-    );
-    lead.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, if hovered { 0.22 } else { 0.12 });
-    lead.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.0);
-    rounded_rect_path(cr, rect.x, rect.y, rect.width, rect.height, corner_radius);
-    let _ = cr.set_source(&lead);
-    let _ = cr.fill();
-
-    // Layer 4: Specular hairline border
-    let inset = 0.5;
-    rounded_rect_path(
-        cr,
-        rect.x + inset,
-        rect.y + inset,
-        (rect.width - 1.0).max(1.0),
-        (rect.height - 1.0).max(1.0),
-        (corner_radius - inset).max(1.0),
-    );
-    let (h0, h1) = LiquidGlassTokens::hairline_gradient(hovered);
-    let border = cairo::LinearGradient::new(rect.x, rect.y, rect.max_x(), rect.max_y());
-    border.add_color_stop_rgba(0.0, h0.r, h0.g, h0.b, h0.a);
-    border.add_color_stop_rgba(1.0, h1.r, h1.g, h1.b, h1.a);
-    let _ = cr.set_source(&border);
-    cr.set_line_width(LiquidGlassTokens::RIM_WIDTH);
-    let _ = cr.stroke();
-}
-
 pub fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     let r = r.min(w * 0.5).min(h * 0.5).max(0.0);
     let deg = std::f64::consts::PI / 180.0;
@@ -401,10 +338,6 @@ pub fn attach_file_drag_source<F, C>(
         }
     });
     widget.add_controller(drag);
-}
-
-pub fn control_radius_for(height: f64) -> f64 {
-    Radius::control_for_height(height)
 }
 
 #[cfg(test)]

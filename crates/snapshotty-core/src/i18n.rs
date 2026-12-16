@@ -71,22 +71,6 @@ impl AppLanguage {
         }
     }
 
-    pub fn native_greeting(self) -> &'static str {
-        match self {
-            Self::System | Self::En => "Hello",
-            Self::Vi => "Xin chào",
-            Self::ZhHans => "你好，欢迎",
-            Self::ZhHant => "你好，歡迎",
-            Self::Es => "Hola",
-            Self::Ja => "ようこそ",
-            Self::Ko => "안녕하세요",
-            Self::Ru => "Привет",
-            Self::Fr => "Bonjour",
-            Self::De => "Hallo",
-            Self::He => "שלום",
-        }
-    }
-
     pub fn from_code(s: &str) -> Self {
         let lower = s.trim().to_ascii_lowercase();
         if lower == "system" || lower == "auto" || lower.is_empty() {

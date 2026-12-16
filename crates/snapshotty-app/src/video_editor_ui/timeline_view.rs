@@ -458,14 +458,6 @@ impl TimelineView {
         self.inner.selected_caption.get()
     }
 
-    pub fn select_caption(&self, id: Option<Uuid>) {
-        self.inner.selected_caption.set(id);
-        if id.is_some() {
-            self.inner.sel_kind.set(SelKind::Caption);
-        }
-        self.inner.area.queue_draw();
-    }
-
     pub fn queue_redraw(&self) {
         self.inner.area.queue_draw();
     }
@@ -482,10 +474,6 @@ impl TimelineView {
             self.inner.area.queue_draw();
         }
         had
-    }
-
-    pub fn has_range(&self) -> bool {
-        self.inner.range.get().is_some()
     }
 
     /// Ripple-deletes the selected range (zoom/speed segments shift with it).

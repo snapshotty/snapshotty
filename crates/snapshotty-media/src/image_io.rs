@@ -1028,23 +1028,6 @@ impl QuickAccessImageOptimizer {
         )
     }
 
-    pub fn render_level(
-        level: &QuickAccessOptimizeLevel,
-        image: &DynamicImage,
-        file_extension: &str,
-    ) -> MediaResult<Vec<u8>> {
-        let format = ImageEncoderSupport::format_from_extension(file_extension)
-            .unwrap_or(ImageFormatOption::Png);
-        let tw = level.pixel_width.max(1);
-        let th = level.pixel_height.max(1);
-        let working = if image.width() != tw || image.height() != th {
-            image.resize_exact(tw, th, FilterType::Lanczos3)
-        } else {
-            image.clone()
-        };
-        ImageEncoder::encode_to_bytes(&working, format, 0.85, level.scale, false)
-    }
-
     pub fn render_settings(
         settings: &QuickAccessOptimizeSettings,
         image: &DynamicImage,

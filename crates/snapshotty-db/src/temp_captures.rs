@@ -1,5 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
-use snapshotty_core::{CaptureKind, CaptureOutputNaming, SnapshottyPaths};
+use snapshotty_core::{CaptureKind, SnapshottyPaths};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -73,23 +73,6 @@ impl TempCaptureManager {
             processing_directory,
             auto_save_enabled: save_enabled,
         })
-    }
-
-    /// Builds a unique fallback path inside the temp captures directory if final export move fails.
-    pub fn make_recovered_recording_path(source_path: &Path, paths: &SnapshottyPaths) -> PathBuf {
-        let temp_dir = paths.captures_dir();
-        let _ = std::fs::create_dir_all(&temp_dir);
-        let ext = source_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .filter(|e| !e.is_empty())
-            .unwrap_or("mov");
-        let stem = source_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Recording");
-        CaptureOutputNaming::make_unique_file_path(&temp_dir, Path::new(stem), ext)
     }
 
     /// Deletes a `RecordingProcessing/<uuid>/` directory if it is strictly inside `paths.recording_processing_dir()`.

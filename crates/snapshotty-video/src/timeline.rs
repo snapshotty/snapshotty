@@ -28,10 +28,6 @@ impl TimeRange {
     pub fn contains(self, time: f64) -> bool {
         time >= self.start && time <= self.end
     }
-
-    pub fn as_inclusive(self) -> RangeInclusive<f64> {
-        self.start..=self.end
-    }
 }
 
 impl From<RangeInclusive<f64>> for TimeRange {
@@ -211,18 +207,6 @@ impl TimelineClip {
 
     pub fn path(&self) -> Option<&Path> {
         self.source.path()
-    }
-
-    pub fn source_range(&self) -> TimeRange {
-        TimeRange::new(self.source_start, self.source_end)
-    }
-
-    pub fn slot_range(&self) -> TimeRange {
-        TimeRange::new(self.slot_start, self.slot_end)
-    }
-
-    pub fn contains_source_time(&self, source_time: f64) -> bool {
-        source_time >= self.source_start && source_time < self.source_end
     }
 
     /// Non-destructively adjusts `source_start` and/or `source_end` within `[slot_start, slot_end]`.
@@ -844,15 +828,6 @@ impl TimelineViewport {
         }
     }
 
-    pub fn visible_duration(&self) -> f64 {
-        let pps = self.pixels_per_second();
-        if pps > 0.0 {
-            self.viewport_width / pps
-        } else {
-            self.duration_seconds
-        }
-    }
-
     pub fn effective_max_zoom(&self) -> f64 {
         if self.duration_seconds <= 0.0 || self.viewport_width <= 0.0 {
             return Self::MAX_ZOOM;
@@ -863,18 +838,6 @@ impl TimelineViewport {
         } else {
             Self::MAX_ZOOM.min(max_for_min_visible)
         }
-    }
-
-    pub fn is_fit(&self) -> bool {
-        self.zoom_level <= Self::MIN_ZOOM + 0.001
-    }
-
-    pub fn can_zoom_in(&self) -> bool {
-        self.zoom_level < self.effective_max_zoom() - 0.001
-    }
-
-    pub fn can_zoom_out(&self) -> bool {
-        self.zoom_level > Self::MIN_ZOOM + 0.001
     }
 
     pub fn x_for_time(&self, time: f64) -> f64 {

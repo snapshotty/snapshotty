@@ -14,27 +14,26 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::models::{
-    AfterCaptureAction, Automation, AutomationAiAnnotateConfig, AutomationAiProvider,
-    AutomationAskChoice, AutomationAskConfig, AutomationCanvasPresetConfig,
-    AutomationCaptureEventKind, AutomationCaptureMode, AutomationCaptureSpec, AutomationComparison,
-    AutomationConditionConfig, AutomationConditionMatch, AutomationConditionOtherwise,
-    AutomationConflictPolicy, AutomationConvertConfig, AutomationDimension,
-    AutomationFailurePolicy, AutomationFileKind, AutomationFolderRef, AutomationGifConfig,
-    AutomationHttpMethod, AutomationInvocation, AutomationKeyValue, AutomationLinkFormat,
-    AutomationLinkStyle, AutomationLinkTemplate, AutomationOcrConfig, AutomationOpenInAppConfig,
-    AutomationPredicate, AutomationPreset, AutomationRecordingOutput, AutomationRedactCategory,
-    AutomationRedactConfig, AutomationRedactStyle, AutomationRef, AutomationResizeConfig,
-    AutomationResizeMode, AutomationRunAutomationConfig, AutomationRunScriptConfig,
-    AutomationRunShortcutConfig, AutomationSaveToFolderConfig, AutomationScriptOutput,
-    AutomationScriptShell, AutomationShareService, AutomationShareSheetConfig,
-    AutomationShortcutInput, AutomationShortcutOutput, AutomationSource, AutomationStep,
-    AutomationStepAction, AutomationStepContent, AutomationStepKind, AutomationSystemDefault,
-    AutomationTextTemplate, AutomationTranslateConfig, AutomationTriggerSlot,
-    AutomationUploadConfig, AutomationUploadDestination, AutomationWebhookBodyKind,
-    AutomationWebhookConfig, OptimizeImageFormat,
+    Automation, AutomationAiAnnotateConfig, AutomationAiProvider, AutomationAskChoice,
+    AutomationAskConfig, AutomationCanvasPresetConfig, AutomationCaptureEventKind,
+    AutomationCaptureMode, AutomationCaptureSpec, AutomationComparison, AutomationConditionConfig,
+    AutomationConditionMatch, AutomationConditionOtherwise, AutomationConflictPolicy,
+    AutomationConvertConfig, AutomationDimension, AutomationFailurePolicy, AutomationFileKind,
+    AutomationFolderRef, AutomationGifConfig, AutomationHttpMethod, AutomationInvocation,
+    AutomationKeyValue, AutomationLinkFormat, AutomationLinkStyle, AutomationLinkTemplate,
+    AutomationOcrConfig, AutomationOpenInAppConfig, AutomationPredicate, AutomationPreset,
+    AutomationRecordingOutput, AutomationRedactCategory, AutomationRedactConfig,
+    AutomationRedactStyle, AutomationRef, AutomationResizeConfig, AutomationResizeMode,
+    AutomationRunAutomationConfig, AutomationRunScriptConfig, AutomationRunShortcutConfig,
+    AutomationSaveToFolderConfig, AutomationScriptOutput, AutomationScriptShell,
+    AutomationShareService, AutomationShareSheetConfig, AutomationShortcutInput,
+    AutomationShortcutOutput, AutomationSource, AutomationStep, AutomationStepAction,
+    AutomationStepContent, AutomationStepKind, AutomationSystemDefault, AutomationTextTemplate,
+    AutomationTranslateConfig, AutomationTriggerSlot, AutomationUploadConfig,
+    AutomationUploadDestination, AutomationWebhookBodyKind, AutomationWebhookConfig,
+    OptimizeImageFormat,
 };
 use crate::validator_and_trust::AutomationWebhookPolicy;
-use crate::variables_and_runner::{AutomationEscape, AutomationVariables};
 
 // =============================================================================
 // Launch Rejection Reasons
@@ -170,13 +169,6 @@ impl AutomationFolderAccessStore {
         entries.insert(id, FolderBookmarkEntry { path: canonical });
         self.persist_locked(&entries);
         id
-    }
-
-    pub fn register_with_id(&self, id: Uuid, folder: &Path) {
-        let path_str = folder.to_string_lossy().into_owned();
-        let mut entries = self.entries.lock().unwrap();
-        entries.insert(id, FolderBookmarkEntry { path: path_str });
-        self.persist_locked(&entries);
     }
 
     pub fn resolve(&self, folder_ref: AutomationFolderRef) -> Option<PathBuf> {
@@ -439,26 +431,6 @@ impl AutomationSecretStore {
         names
     }
 
-    pub fn resolve_template<F>(
-        template: &str,
-        escape: AutomationEscape,
-        resolve: F,
-    ) -> Result<(String, Vec<String>), AutomationSecretError>
-    where
-        F: Fn(&str) -> Option<String>,
-    {
-        let mut text = template.to_string();
-        let mut values = Vec::new();
-        for name in Self::references(template) {
-            let val =
-                resolve(&name).ok_or_else(|| AutomationSecretError::NotFound(name.clone()))?;
-            let escaped = AutomationVariables::escaped(&val, escape);
-            text = text.replace(&format!("{{secret:{name}}}"), &escaped);
-            values.push(val);
-        }
-        Ok((text, values))
-    }
-
     /// Masks all secret values (length >= 3, longest first) with `••••`.
     pub fn mask<'a, I>(text: &str, values: I) -> String
     where
@@ -551,13 +523,6 @@ impl AutomationStore {
         }
     }
 
-    pub fn set_on_system_default_changed<F>(&mut self, callback: F)
-    where
-        F: Fn(AfterCaptureType, AfterCaptureActions) + Send + Sync + 'static,
-    {
-        self.on_system_default_changed = Some(Arc::new(callback));
-    }
-
     pub fn automations(&self) -> &[Automation] {
         &self.automations
     }
@@ -614,18 +579,6 @@ impl AutomationStore {
         }
     }
 
-    pub fn duplicate_name_ids(&self, automation: &Automation) -> Vec<Uuid> {
-        let key = Self::name_key(automation.display_name());
-        if key.is_empty() {
-            return Vec::new();
-        }
-        self.automations
-            .iter()
-            .filter(|a| a.id != automation.id && Self::name_key(a.display_name()) == key)
-            .map(|a| a.id)
-            .collect()
-    }
-
     pub fn automations_for_slot(
         &self,
         slot: AutomationTriggerSlot,
@@ -679,26 +632,6 @@ impl AutomationStore {
     pub fn default_matrix(&self, capture_type: AfterCaptureType) -> AfterCaptureActions {
         let auto = self.default_automation(capture_type);
         AutomationSystemDefault::lenient_matrix(&auto, capture_type)
-    }
-
-    pub fn set_default_matrix_action(
-        &mut self,
-        action: AfterCaptureAction,
-        capture_type: AfterCaptureType,
-        enabled: bool,
-    ) {
-        let current = self.default_automation(capture_type);
-        let updated =
-            AutomationSystemDefault::setting_matrix_cell(action, enabled, &current, capture_type);
-        self.update_system_default(updated);
-    }
-
-    pub fn reset_default_automation(&mut self, capture_type: AfterCaptureType) {
-        let current = self.default_automation(capture_type);
-        let matrix = AutomationSystemDefault::lenient_matrix(&current, capture_type);
-        let mut simple = AutomationSystemDefault::make(capture_type, &matrix, Some(&current));
-        simple.name = AutomationSystemDefault::stored_name(capture_type).to_string();
-        self.update_system_default(simple);
     }
 
     pub fn replace_system_defaults(&mut self, imported: &[Automation]) {
@@ -813,33 +746,6 @@ impl AutomationStore {
         }
     }
 
-    pub fn move_items(&mut self, from_indices: &[usize], to_offset: usize) {
-        let mut unique: Vec<usize> = from_indices
-            .iter()
-            .copied()
-            .filter(|&i| i < self.automations.len())
-            .collect();
-        unique.sort_unstable();
-        unique.dedup();
-        if unique.is_empty() {
-            return;
-        }
-
-        let moving: Vec<Automation> = unique
-            .iter()
-            .map(|&i| self.automations[i].clone())
-            .collect();
-        for &idx in unique.iter().rev() {
-            self.automations.remove(idx);
-        }
-        let removed_before = unique.iter().filter(|&&i| i < to_offset).count();
-        let insert_at = to_offset
-            .saturating_sub(removed_before)
-            .min(self.automations.len());
-        self.automations.splice(insert_at..insert_at, moving);
-        self.persist();
-    }
-
     pub fn set_enabled(&mut self, id: Uuid, enabled: bool) {
         if let Some(mut auto) = self.automation(id).cloned() {
             auto.enabled = enabled;
@@ -852,37 +758,6 @@ impl AutomationStore {
             auto.set_hotkey(shortcut);
             self.update(auto);
         }
-    }
-
-    pub fn missing_presets(&self) -> Vec<AutomationPreset> {
-        let present: BTreeSet<&str> = self
-            .automations
-            .iter()
-            .filter_map(|a| a.preset_id.as_deref())
-            .collect();
-        AutomationPreset::ALL
-            .into_iter()
-            .filter(|p| !present.contains(p.id()))
-            .collect()
-    }
-
-    pub fn restore_missing_presets(&mut self) {
-        let missing: BTreeSet<AutomationPreset> = self.missing_presets().into_iter().collect();
-        if missing.is_empty() {
-            return;
-        }
-        for preset in AutomationPreset::creation_order() {
-            if missing.contains(&preset) && self.can_add() {
-                let auto = preset.make_automation(|target_preset| {
-                    self.automations
-                        .iter()
-                        .find(|a| a.preset_id.as_deref() == Some(target_preset.id()))
-                        .map(|a| a.id)
-                });
-                self.automations.push(auto);
-            }
-        }
-        self.persist();
     }
 
     pub fn replace_all(&mut self, new_automations: Vec<Automation>) {
@@ -2598,12 +2473,6 @@ impl AutomationRecipeCodec {
     pub const MAX_DOWNLOAD_BYTES: usize = 256 * 1024;
     pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 
-    pub fn is_recipe_file(path: &Path) -> bool {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case(Self::FILE_EXTENSION))
-    }
-
     /// Exports user automations as a pretty-printed `.snapshottyautomation` JSON payload.
     /// System defaults, hotkeys, presets, external opt-ins, canvas layout, event triggers,
     /// and folder bookmark UUIDs are stripped.
@@ -2783,24 +2652,6 @@ impl AutomationRecipeCodec {
                 })
                 .collect(),
         })
-    }
-
-    pub fn import_selected(
-        request: &AutomationImportRequest,
-        store: &mut AutomationStore,
-    ) -> usize {
-        let mut added = 0;
-        for candidate in request.candidates.iter().filter(|c| c.is_selected) {
-            let mut auto = candidate.automation.clone();
-            if auto.needs_setup() {
-                auto.enabled = false;
-            }
-            if !store.add(auto) {
-                break;
-            }
-            added += 1;
-        }
-        added
     }
 
     /// Downloads a recipe strictly over HTTPS (verifying redirect stays HTTPS and <= 256 KB).

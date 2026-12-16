@@ -198,13 +198,6 @@ impl Rect {
         );
         Self::new(x, y, width, height)
     }
-
-    /// Ensures width & height are floored to even positive integers (for H.264/HEVC).
-    pub fn even_pixel_dimensions(self) -> (u32, u32) {
-        let w = ((self.width.round().max(2.0) as u32) / 2) * 2;
-        let h = ((self.height.round().max(2.0) as u32) / 2) * 2;
-        (w.max(2), h.max(2))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

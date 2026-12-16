@@ -379,14 +379,6 @@ impl ScrollingCaptureStickyEdges {
         self.sides.trailing
     }
 
-    pub fn chrome_rounds(&self) -> usize {
-        self.chrome_votes.rounds()
-    }
-
-    pub fn side_rounds(&self) -> usize {
-        self.side_votes.rounds()
-    }
-
     pub fn chrome_has_settled(&self) -> bool {
         self.chrome_votes.rounds() >= Self::SETTLED_ROUNDS
     }

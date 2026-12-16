@@ -152,10 +152,6 @@ impl AiDescribeRunner {
         Self::default()
     }
 
-    pub fn with_timeout(timeout: Duration) -> Self {
-        Self { timeout }
-    }
-
     /// Runs AI Describe in non-interactive mode (headless/CLI automation runs fail immediately
     /// if the remote destination has not already been granted `#automation` consent).
     pub fn run_non_interactive(
