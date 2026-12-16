@@ -191,7 +191,7 @@ fn main() {
             }
         };
 
-        install_liquid_glass_css(ctx.is_dark_mode());
+        install_liquid_glass_css(ctx.is_dark_mode(), ctx.prefs().general.use_liquid_glass);
 
         let display = DisplayBackend::new(ctx.clone());
         let recorder = ScreenRecordingManager::new(ctx.clone(), display.clone());

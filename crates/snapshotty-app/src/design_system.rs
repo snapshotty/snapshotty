@@ -5,21 +5,41 @@ use gtk4::prelude::*;
 use snapshotty_core::{LiquidGlassEmphasis, LiquidGlassTokens, Radius, Rect};
 use std::path::PathBuf;
 
-/// Installs the global 4-layer Liquid Glass GTK4 stylesheet across the display.
-pub fn install_liquid_glass_css(dark_mode: bool) {
-    let provider = gtk4::CssProvider::new();
-    let css = build_liquid_glass_css(dark_mode);
-    provider.load_from_data(&css);
-    if let Some(display) = gdk::Display::default() {
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_USER,
-        );
+thread_local! {
+    static GLASS_PROVIDER: std::cell::RefCell<Option<gtk4::CssProvider>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs the global 4-layer Liquid Glass GTK4 stylesheet across the display. Calling it again
+/// (the theme or the "Liquid Glass surfaces" setting changed) replaces the previous stylesheet.
+pub fn install_liquid_glass_css(dark_mode: bool, glass: bool) {
+    let css = build_liquid_glass_css(dark_mode, glass);
+    GLASS_PROVIDER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let provider = slot.get_or_insert_with(|| {
+            let provider = gtk4::CssProvider::new();
+            if let Some(display) = gdk::Display::default() {
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk4::STYLE_PROVIDER_PRIORITY_USER,
+                );
+            }
+            provider
+        });
+        provider.load_from_data(&css);
+    });
+}
+
+/// `rgba(r, g, b, a)` with the alpha forced to 1: the same colour as a solid surface.
+fn opaque(color: &str) -> String {
+    match color.rsplit_once(',') {
+        Some((head, _)) if color.starts_with("rgba(") => format!("{head}, 1.0)"),
+        _ => color.to_string(),
     }
 }
 
-pub fn build_liquid_glass_css(dark_mode: bool) -> String {
+pub fn build_liquid_glass_css(dark_mode: bool, glass: bool) -> String {
     let (bg_win, bg_card, bg_glass, bg_sidebar, ink_primary, ink_muted, hairline, rim_hi) =
         if dark_mode {
             (
@@ -44,6 +64,22 @@ pub fn build_liquid_glass_css(dark_mode: bool) -> String {
                 "rgba(255, 255, 255, 0.68)",
             )
         };
+    // Without "Liquid Glass" the surfaces are solid: same colours, no translucency.
+    let (bg_win, bg_card, bg_glass, bg_sidebar) = if glass {
+        (
+            bg_win.to_string(),
+            bg_card.to_string(),
+            bg_glass.to_string(),
+            bg_sidebar.to_string(),
+        )
+    } else {
+        (
+            opaque(bg_win),
+            opaque(bg_card),
+            opaque(bg_glass),
+            opaque(bg_sidebar),
+        )
+    };
 
     format!(
         r#"
@@ -369,4 +405,26 @@ pub fn attach_file_drag_source<F, C>(
 
 pub fn control_radius_for(height: f64) -> f64 {
     Radius::control_for_height(height)
+}
+
+#[cfg(test)]
+mod glass_tests {
+    use super::*;
+
+    #[test]
+    fn solid_surfaces_are_opaque_and_glass_ones_are_not() {
+        let glass = build_liquid_glass_css(true, true);
+        let solid = build_liquid_glass_css(true, false);
+        assert!(glass.contains("rgba(18, 20, 26, 0.88)"));
+        assert!(solid.contains("rgba(18, 20, 26, 1.0)"));
+        assert!(!solid.contains("rgba(18, 20, 26, 0.88)"));
+        // Text and hairline colours are not surfaces and keep their own alpha.
+        assert!(solid.contains("rgba(255, 255, 255, 0.95)"));
+    }
+
+    #[test]
+    fn opaque_only_touches_rgba_colours() {
+        assert_eq!(opaque("rgba(1, 2, 3, 0.5)"), "rgba(1, 2, 3, 1.0)");
+        assert_eq!(opaque("#112233"), "#112233");
+    }
 }

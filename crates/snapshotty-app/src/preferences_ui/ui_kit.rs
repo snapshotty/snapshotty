@@ -565,6 +565,12 @@ pub fn system_prefers_dark() -> bool {
 
 /// Re-installs the Liquid Glass stylesheet + preferences extras for the current appearance.
 pub fn apply_theme(ctx: &AppContext) {
+    apply_theme_with(ctx, ctx.prefs().general.use_liquid_glass);
+}
+
+/// [`apply_theme`] with the "Liquid Glass surfaces" value given, for use inside the settings
+/// mutation that is about to store it.
+pub fn apply_theme_with(ctx: &AppContext, glass: bool) {
     use snapshotty_config::AppearanceMode;
     let mode = ctx.prefs().general.appearance;
     let dark = match mode {
@@ -575,7 +581,7 @@ pub fn apply_theme(ctx: &AppContext) {
     if let Some(settings) = gtk4::Settings::default() {
         settings.set_gtk_application_prefer_dark_theme(dark);
     }
-    install_liquid_glass_css(dark);
+    install_liquid_glass_css(dark, glass);
     install_prefs_css(dark);
 }
 

@@ -2,7 +2,8 @@
 
 use super::sys_integration::{autostart_enabled, set_autostart, set_url_scheme_handler};
 use super::ui_kit::{
-    TabEnv, apply_theme, choose_file_open, choose_file_save, confirm, message, opts, pill_button,
+    TabEnv, apply_theme, apply_theme_with, choose_file_open, choose_file_save, confirm, message,
+    opts, pill_button,
 };
 use crate::state::AppAction;
 use gtk4::prelude::*;
@@ -46,6 +47,17 @@ pub fn general(env: &TabEnv) -> gtk4::Box {
         move |p, v| {
             p.general.appearance = v;
             apply_theme(&k_theme.ctx);
+        },
+    );
+    let k_glass = k.clone();
+    k.switch_row(
+        &app_card,
+        "Liquid Glass surfaces",
+        Some("Translucent panels and HUDs; off makes them solid"),
+        |p| p.general.use_liquid_glass,
+        move |p, v| {
+            p.general.use_liquid_glass = v;
+            apply_theme_with(&k_glass.ctx, v);
         },
     );
     k.switch_row(
