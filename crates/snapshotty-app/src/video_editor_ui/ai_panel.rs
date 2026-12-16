@@ -6,10 +6,8 @@ use super::timeline_view::lock_state;
 use crate::overlays::common::run_blocking;
 use gtk4::prelude::*;
 use snapshotty_annotate::{BackgroundStyle, GradientPreset};
-use snapshotty_core::Point;
 use snapshotty_video::{
-    AutoFocusCameraSample, CameraShape, CursorClickEffect, ExportDimensionPreset, ExportQuality,
-    VideoEditorAutoFocusEngine, VideoEditorState, ZoomSegment, ZoomType,
+    CameraShape, CursorClickEffect, ExportDimensionPreset, ExportQuality, VideoEditorState,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -160,44 +158,44 @@ pub fn build_ai_inspector(
         let cb = on_state_edited.clone();
         let toast = on_toast.clone();
         smart_zoom_btn.connect_clicked(move |_| {
-            let mut created = false;
-            if let Ok(mut g) = s.lock()
-                && let Some(meta) = g.recording_metadata.clone()
-                && !meta.mouse_samples.is_empty()
-            {
-                let mut seg = ZoomSegment::new(
-                    0.0,
-                    g.timeline_duration().max(ZoomSegment::MIN_DURATION),
-                    ZoomSegment::DEFAULT_ZOOM_LEVEL,
-                    Point::new(0.5, 0.5),
-                    ZoomType::Auto,
-                );
-                let step = (meta.mouse_samples.len() / 16).max(1);
-                let kfs: Vec<AutoFocusCameraSample> = meta
-                    .mouse_samples
+            let added = {
+                let mut g = lock_state(&s);
+                let Some(meta) = g.recording_metadata.clone() else {
+                    drop(g);
+                    toast("This video has no recorded cursor data", true);
+                    return;
+                };
+                let clicks = meta
+                    .cursor_capture
+                    .as_ref()
+                    .map(|c| c.clicks.clone())
+                    .unwrap_or_default();
+                let source_len = g
+                    .clips
                     .iter()
-                    .step_by(step)
-                    .map(|sample| {
-                        AutoFocusCameraSample::with_multiplier(
-                            sample.time,
-                            sample.normalized_point().clamped_unit(),
-                            1.0,
-                        )
-                    })
-                    .collect();
-                if !kfs.is_empty() {
-                    seg.smart_keyframes = Some(
-                        VideoEditorAutoFocusEngine::build_smart_spline_path(&kfs, seg.zoom_level),
-                    );
-                    g.add_zoom_segment(seg);
-                    created = true;
-                }
-            }
-            if created {
+                    .filter(|c| c.is_primary())
+                    .map(|c| c.source_end)
+                    .fold(0.0, f64::max)
+                    .max(g.timeline_duration());
+                let moments = snapshotty_video::plan_smart_zoom(
+                    &clicks,
+                    &meta.mouse_samples,
+                    source_len,
+                    snapshotty_video::SmartZoomOptions::default(),
+                );
+                g.add_smart_zoom_segments(&moments)
+            };
+            if added > 0 {
                 cb();
-                toast("Added Smart Auto-Zoom spline segment", false);
+                toast(
+                    &format!(
+                        "Added {added} zoom{} on clicks and pauses",
+                        if added == 1 { "" } else { "s" }
+                    ),
+                    false,
+                );
             } else {
-                toast("No recorded cursor telemetry in this video", true);
+                toast("No clicks or pauses to zoom into in this video", true);
             }
         });
     }

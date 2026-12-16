@@ -1664,6 +1664,62 @@ impl VideoEditorState {
         id
     }
 
+    /// Where recording (source) time `source` is on the structural timeline, with the seconds that
+    /// remain in its clip. `None` when that part of the recording was cut away.
+    pub fn timeline_position_of_source(&self, source: f64) -> Option<(f64, f64)> {
+        TimelineSequence::layout(&self.clips)
+            .into_iter()
+            .filter(|p| p.clip.is_primary())
+            .find(|p| source >= p.source_axis_start && source < p.source_axis_end)
+            .map(|p| {
+                let start = p.start + (source - p.source_axis_start);
+                (start, p.end - start)
+            })
+    }
+
+    /// Adds a follow-the-cursor zoom for each moment of the recording worth zooming into (clicks and
+    /// pauses). Moments on parts that were cut away are skipped and zooms never run past the end of
+    /// their clip. Returns how many zooms were added; they are one undo step.
+    pub fn add_smart_zoom_segments(
+        &mut self,
+        moments: &[crate::smart_zoom::SmartZoomMoment],
+    ) -> usize {
+        if self.is_gif {
+            return 0;
+        }
+        let mut planned = Vec::new();
+        for m in moments {
+            // The lead-in may fall in a cut; start where the recording continues.
+            let Some((start, room)) = self
+                .timeline_position_of_source(m.start)
+                .or_else(|| self.timeline_position_of_source(m.start + 0.3))
+            else {
+                continue;
+            };
+            let duration = m.duration.min(room);
+            if duration < ZoomSegment::MIN_DURATION {
+                continue;
+            }
+            planned.push(ZoomSegment::new(
+                start,
+                duration,
+                ZoomSegment::DEFAULT_ZOOM_LEVEL,
+                m.center,
+                ZoomType::Auto,
+            ));
+        }
+        if planned.is_empty() {
+            return 0;
+        }
+        self.begin_undo_group();
+        let count = planned.len();
+        for seg in planned {
+            self.add_zoom_segment(seg);
+        }
+        self.end_undo_group();
+        count
+    }
+
     pub fn remove_zoom(&mut self, id: Uuid) -> bool {
         let Some(pos) = self.zoom_segments.iter().position(|z| z.id == id) else {
             return false;

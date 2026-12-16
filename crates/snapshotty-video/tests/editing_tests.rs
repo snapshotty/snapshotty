@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use snapshotty_core::Size;
-use snapshotty_video::{MediaProbeInfo, TimelineSequence, VideoEditorExporter, VideoEditorState};
+use snapshotty_video::{
+    MediaProbeInfo, TimeRange, TimelineSequence, VideoEditorExporter, VideoEditorState,
+};
 
 fn generate_synthetic_mp4(path: &Path, duration_sec: f64) {
     let out = Command::new("ffmpeg")
@@ -466,4 +468,38 @@ fn saving_a_snapshot_and_applying_it_back_keeps_the_live_state_consistent() {
         (reopened.duration - 3.0).abs() < 0.2,
         "master keeps its full length"
     );
+}
+
+#[test]
+fn smart_zoom_follows_the_edit_not_the_raw_recording() {
+    use snapshotty_core::Point;
+    use snapshotty_video::SmartZoomMoment;
+
+    let moment = |start: f64| SmartZoomMoment {
+        start,
+        duration: 3.0,
+        center: Point::new(0.5, 0.5),
+    };
+
+    // Untouched: a zoom at source 4 s starts at 4 s on the timeline.
+    let mut state = ten_second_state();
+    assert_eq!(state.add_smart_zoom_segments(&[moment(4.0)]), 1);
+    assert!((state.zoom_segments[0].start_time - 4.0).abs() < 1e-6);
+
+    // After cutting 1–3 s out, the same moment of the recording is 2 s earlier on the timeline.
+    let mut cut = ten_second_state();
+    cut.cut_range(TimeRange::new(1.0, 3.0), false).expect("cut");
+    assert_eq!(cut.add_smart_zoom_segments(&[moment(4.0)]), 1);
+    assert!(
+        (cut.zoom_segments[0].start_time - 2.0).abs() < 1e-6,
+        "{}",
+        cut.zoom_segments[0].start_time
+    );
+
+    // A moment inside the removed part is skipped; one near the end never runs past it.
+    let mut cut2 = ten_second_state();
+    cut2.cut_range(TimeRange::new(1.0, 3.0), false).unwrap();
+    assert_eq!(cut2.add_smart_zoom_segments(&[moment(1.5), moment(9.0)]), 1);
+    let end = cut2.timeline_duration();
+    assert!(cut2.zoom_segments[0].end_time() <= end + 1e-6);
 }

@@ -4,6 +4,7 @@
 
 pub mod exporter;
 pub mod session_store;
+pub mod smart_zoom;
 pub mod state;
 pub mod studio;
 pub mod timeline;
@@ -17,6 +18,7 @@ pub use session_store::{
     PersistedVideoEditorEditState, PersistedVideoEditorSession, PreparedSourceSnapshot,
     VIDEO_EDITOR_SESSION_SCHEMA_VERSION, VideoEditorSessionData, VideoEditorSessionStore,
 };
+pub use smart_zoom::{SmartZoomMoment, SmartZoomOptions, plan_smart_zoom};
 pub use state::{
     AudioExportMode, AudioMode, EditorAction, ExportDimensionPreset, ExportQuality, ExportSettings,
     MediaProbeInfo, VideoEditorAudioTrackRole, VideoEditorExportLayout, VideoEditorState,
