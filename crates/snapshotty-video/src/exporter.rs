@@ -16,6 +16,7 @@ use snapshotty_db::{RecordingMetadata, RecordingMetadataStore, RecordingSidecarK
 use snapshotty_media::GifResizer;
 use uuid::Uuid;
 
+use crate::crop::VideoCrop;
 use crate::session_store::{VideoEditorSessionData, VideoEditorSessionStore};
 use crate::state::{
     AudioMode, ExportDimensionPreset, ExportQuality, ExportSettings, MediaProbeInfo,
@@ -310,6 +311,7 @@ impl VideoEditorExporter {
                 output_path,
                 w,
                 h,
+                state.crop_pixels().map(|c| (c.x, c.y, c.width, c.height)),
                 range,
                 progress_cb,
             )
@@ -369,7 +371,9 @@ impl VideoEditorExporter {
             .extension()
             .and_then(|a| output_path.extension().map(|b| a.eq_ignore_ascii_case(b)))
             .unwrap_or(false);
+        let crop = state.crop_pixels();
         let can_stream_copy = is_untouched_trim
+            && crop.is_none()
             && same_ext
             && state.export_settings.dimension_preset == ExportDimensionPreset::Original
             && state.export_settings.quality == ExportQuality::High
@@ -415,8 +419,9 @@ impl VideoEditorExporter {
                 cmd.args(["-map", "0:a?", "-c:a", "copy"]);
             }
         } else {
-            let target_size = state.export_settings.export_size(state.natural_size);
-            let fitted = state.export_settings.video_content_rect(state.natural_size);
+            let content_size = state.content_size();
+            let target_size = state.export_settings.export_size(content_size);
+            let fitted = state.export_settings.video_content_rect(content_size);
             let (tw, th) = (
                 VideoEditorExportLayout::even_dimension(target_size.width),
                 VideoEditorExportLayout::even_dimension(target_size.height),
@@ -434,6 +439,9 @@ impl VideoEditorExporter {
                     "fps={:.4},tpad=stop_mode=clone:stop_duration={trim_duration:.6}",
                     state.output_frame_rate()
                 ));
+            }
+            if let Some(c) = crop {
+                filters.push(format!("crop={}:{}:{}:{}", c.width, c.height, c.x, c.y));
             }
             if state.export_settings.dimension_preset != ExportDimensionPreset::Original {
                 filters.push(format!("scale={fw}:{fh},pad={tw}:{th}:{px}:{py}:black"));
@@ -544,8 +552,8 @@ impl VideoEditorExporter {
 
         // 1. Remap ZoomSegments & AutoFocus paths from structural -> playable -> output time
         let output_duration = sequence_map.output_duration;
-        let adjusted_zooms: Vec<ZoomSegment> = state
-            .zoom_segments
+        let framed_zooms = state.framed_zoom_segments();
+        let adjusted_zooms: Vec<ZoomSegment> = framed_zooms
             .iter()
             .filter(|z| z.is_enabled)
             .filter_map(|seg| {
@@ -573,10 +581,11 @@ impl VideoEditorExporter {
 
         let mut adjusted_auto_paths: HashMap<Uuid, Vec<AutoFocusCameraSample>> = HashMap::new();
         if let Some(meta) = &state.recording_metadata {
+            let cropped_meta = state.crop().map(|c| VideoCrop::map_mouse_metadata(meta, c));
+            let meta = cropped_meta.as_ref().unwrap_or(meta);
             for z in &adjusted_zooms {
                 if z.is_auto_mode() {
-                    let src_path = state
-                        .zoom_segments
+                    let src_path = framed_zooms
                         .iter()
                         .find(|orig| orig.id == z.id)
                         .map(|orig| {
@@ -648,7 +657,9 @@ impl VideoEditorExporter {
         // 4. Compute exact video & canvas layout + pre-render static background/shadow template once
         let src_w = VideoEditorExportLayout::even_dimension(state.natural_size.width);
         let src_h = VideoEditorExportLayout::even_dimension(state.natural_size.height);
-        let content_export_size = state.export_settings.export_size(state.natural_size);
+        let crop = state.crop_pixels();
+        let content_size = state.content_size();
+        let content_export_size = state.export_settings.export_size(content_size);
         let content_w = VideoEditorExportLayout::even_dimension(content_export_size.width);
         let content_h = VideoEditorExportLayout::even_dimension(content_export_size.height);
         let fg_size = Size::new(f64::from(content_w), f64::from(content_h));
@@ -845,6 +856,15 @@ impl VideoEditorExporter {
                     raw_screen.clone()
                 };
 
+                // Crop after the cursor (it is drawn in full-frame coordinates), before the zoom.
+                let source_with_cursor = match crop {
+                    Some(c) => {
+                        image::imageops::crop_imm(&source_with_cursor, c.x, c.y, c.width, c.height)
+                            .to_image()
+                    }
+                    None => source_with_cursor,
+                };
+
                 // Step B: Zoom + Shutter-angle Motion Blur (into `content_w x content_h`)
                 let src_size = Size::new(
                     f64::from(source_with_cursor.width()),
@@ -866,8 +886,7 @@ impl VideoEditorExporter {
                     state.zoom_transition_duration,
                 );
 
-                let fitted_in_content =
-                    state.export_settings.video_content_rect(state.natural_size);
+                let fitted_in_content = state.export_settings.video_content_rect(content_size);
                 let target_fg_w = (fitted_in_content.width.round() as u32).clamp(2, content_w);
                 let target_fg_h = (fitted_in_content.height.round() as u32).clamp(2, content_h);
 

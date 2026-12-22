@@ -2,6 +2,7 @@
 //! non-destructive multi-clip timeline, Studio Zoom/Cursor/Camera/Captions composer, and Export.
 
 use super::ai_panel::build_ai_inspector;
+use super::crop_view::CropView;
 use super::player::{
     AudioPreview, CameraOverlay, FrameJob, PreviewEngine, ZoomContext, build_mapped_paths,
 };
@@ -14,7 +15,10 @@ use gtk4::prelude::*;
 use snapshotty_config::VideoEditorAiLayout;
 use snapshotty_core::{CaptureKind, CaptureNamingContext, CaptureOutputNaming, SnapshottyPaths};
 use snapshotty_db::CaptureHistoryType;
-use snapshotty_video::{CameraLayer, CursorLayer, VideoEditorExporter, VideoEditorState};
+use snapshotty_video::{
+    CameraLayer, CursorLayer, TimelineClip, VideoEditorCameraState, VideoEditorExporter,
+    VideoEditorState,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -122,28 +126,26 @@ impl VideoEditorWindowManager {
         preview_area.set_hexpand(true);
         preview_area.set_vexpand(true);
         preview_area.set_content_height(380);
+        let crop = CropView::new(state.clone(), preview.clone(), &preview_area);
         {
             let prev = preview.clone();
+            let crop = crop.clone();
             preview_area.set_draw_func(move |_, cr, w, h| {
                 cr.set_source_rgba(0.07, 0.08, 0.11, 1.0);
                 cr.paint().ok();
                 if let Some(surface) = prev.surface() {
-                    let (sw, sh) = prev.frame_size();
-                    if sw > 0 && sh > 0 {
-                        let scale =
-                            (f64::from(w) / f64::from(sw)).min(f64::from(h) / f64::from(sh));
-                        let dw = f64::from(sw) * scale;
-                        let dh = f64::from(sh) * scale;
-                        let dx = (f64::from(w) - dw) * 0.5;
-                        let dy = (f64::from(h) - dh) * 0.5;
+                    let frame = prev.frame_size();
+                    if let Some(p) = crop.picture_rect(f64::from(w), f64::from(h)) {
+                        let scale = p.width / f64::from(frame.0);
                         cr.save().ok();
-                        cr.translate(dx, dy);
+                        cr.translate(p.x, p.y);
                         cr.scale(scale, scale);
                         let _ = cr.set_source_surface(&surface, 0.0, 0.0);
                         cr.paint().ok();
                         cr.restore().ok();
                     }
                 }
+                crop.draw(cr, f64::from(w), f64::from(h));
             });
         }
 
@@ -151,6 +153,7 @@ impl VideoEditorWindowManager {
             state: Arc<Mutex<VideoEditorState>>,
             timeline_ref: RefCell<Option<Rc<TimelineView>>>,
             preview_ref: RefCell<Rc<PreviewEngine>>,
+            crop: Rc<CropView>,
             ctx: Arc<AppContext>,
             size_lbl: gtk4::Label,
             time_lbl: gtk4::Label,
@@ -161,7 +164,13 @@ impl VideoEditorWindowManager {
                 let st = lock_state(&self.state);
                 let t = st.playhead;
                 let placements = st.placements();
-                let Some((clip, src_t)) = st.source_context_at(t) else {
+                // A GIF is a single picture track without timeline clips.
+                let context = if st.is_gif {
+                    Some((TimelineClip::primary(st.duration), t))
+                } else {
+                    st.source_context_at(t)
+                };
+                let Some((clip, src_t)) = context else {
                     return;
                 };
                 let mapped_paths = build_mapped_paths(
@@ -169,11 +178,17 @@ impl VideoEditorWindowManager {
                     |id| st.auto_focus_source_path(id).to_vec(),
                     &placements,
                 );
-                let zoom = Arc::new(ZoomContext {
-                    segments: st.zoom_segments.clone(),
-                    mapped_paths,
-                    transition: st.zoom_transition_duration,
-                    motion_blur: st.motion_blur_settings,
+                // While the crop tool is open the preview shows the whole, unzoomed picture.
+                let cropping = self.crop.is_active();
+                let zoom = Arc::new(if cropping {
+                    ZoomContext::default()
+                } else {
+                    ZoomContext {
+                        segments: st.framed_zoom_segments(),
+                        mapped_paths,
+                        transition: st.zoom_transition_duration,
+                        motion_blur: st.motion_blur_settings,
+                    }
                 });
                 let seq_map = st.sequence_map();
                 let time_mapping =
@@ -220,12 +235,18 @@ impl VideoEditorWindowManager {
                     path: clip_path,
                     source_time: src_t,
                     is_primary: clip.is_primary(),
-                    camera_state: st.camera_state_at(t),
+                    camera_state: if cropping {
+                        VideoEditorCameraState::IDENTITY
+                    } else {
+                        st.camera_state_at(t)
+                    },
                     zoom,
-                    canvas: Some(st.canvas_effects.clone()),
+                    crop: st.crop().filter(|_| !cropping),
+                    // GIF export has no canvas background, so the preview must not promise one.
+                    canvas: (!cropping && !st.is_gif).then(|| st.canvas_effects.clone()),
                     cursor,
-                    camera_overlay,
-                    caption,
+                    camera_overlay: camera_overlay.filter(|_| !cropping),
+                    caption: caption.filter(|_| !cropping),
                     frame_duration: 1.0 / st.output_frame_rate(),
                 };
                 // The clock shows the exported video's time (trims removed, speed applied).
@@ -288,6 +309,9 @@ impl VideoEditorWindowManager {
                     let _ = g.end_undo_group();
                 }
             }
+            fn timeline_toggle_crop(&self) {
+                self.crop.toggle();
+            }
             fn timeline_add_clip(&self) {
                 let s = self.state.clone();
                 let ctx = self.ctx.clone();
@@ -336,6 +360,7 @@ impl VideoEditorWindowManager {
             state: state.clone(),
             timeline_ref: RefCell::new(None),
             preview_ref: RefCell::new(preview.clone()),
+            crop: crop.clone(),
             ctx: self.ctx.clone(),
             size_lbl: size_lbl.clone(),
             time_lbl: time_lbl.clone(),
@@ -343,6 +368,16 @@ impl VideoEditorWindowManager {
         let bridge_weak: Weak<dyn TimelineHost> = Rc::downgrade(&bridge) as Weak<dyn TimelineHost>;
         let timeline = Rc::new(TimelineView::new(bridge_weak, state.clone()));
         *bridge.timeline_ref.borrow_mut() = Some(timeline.clone());
+        {
+            let b = Rc::downgrade(&bridge);
+            crop.set_on_changed(Rc::new(move || {
+                let Some(b) = b.upgrade() else { return };
+                if let Some(tl) = b.timeline_ref.borrow().as_ref() {
+                    tl.set_crop_active(b.crop.is_active());
+                }
+                b.timeline_edited();
+            }));
+        }
 
         // Header toolbar: transport, history, output.
         let top_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -543,10 +578,13 @@ impl VideoEditorWindowManager {
             let ctx = self.ctx.clone();
             let set_busy = set_busy.clone();
             let progress = progress.clone();
+            let crop = crop.clone();
             save_btn.connect_clicked(move |_| {
                 if busy.get() {
                     return;
                 }
+                // What is framed on screen is what gets saved.
+                crop.apply();
                 set_busy(true);
                 let snapshot = lock_state(&s).clone();
                 let store = ctx.video_sessions.clone();
@@ -604,10 +642,12 @@ impl VideoEditorWindowManager {
             let busy_c = busy_flag.clone();
             let set_busy = set_busy.clone();
             let progress = progress.clone();
+            let crop = crop.clone();
             export_btn.connect_clicked(move |_| {
                 if busy_c.get() {
                     return;
                 }
+                crop.apply();
                 set_busy(true);
                 let snapshot = lock_state(&s).clone();
                 let set_busy_done = set_busy.clone();
@@ -699,6 +739,7 @@ impl VideoEditorWindowManager {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.append(&top_bar);
         root.append(&main_h);
+        root.append(&crop.bar);
         root.append(&timeline.widget);
         // "Studio panel position" in Settings: beside the preview, or docked under the timeline.
         if self.ctx.prefs().recording.video_editor_ai_layout == VideoEditorAiLayout::Dock {
@@ -751,6 +792,7 @@ impl VideoEditorWindowManager {
             let save = save_btn.clone();
             let export = export_btn.clone();
             let busy_k = busy_for_key.clone();
+            let crop_k = crop.clone();
             key_ctl.connect_key_pressed(move |_, key, _, mods| {
                 // No editing shortcuts while Save / Export is running.
                 if busy_k.get() {
@@ -838,7 +880,12 @@ impl VideoEditorWindowManager {
                         b.timeline_seek_output(f64::MAX);
                         true
                     }
-                    gdk::Key::Escape => tl.clear_range(),
+                    gdk::Key::c => {
+                        crop_k.toggle();
+                        true
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter => crop_k.apply(),
+                    gdk::Key::Escape => crop_k.cancel() || tl.clear_range(),
                     _ => false,
                 };
                 if handled {

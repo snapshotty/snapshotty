@@ -495,16 +495,26 @@ impl GifResizer {
         height: u32,
         progress_cb: Option<&dyn Fn(f64)>,
     ) -> MediaResult<()> {
-        Self::resize_gif_range(input_gif, output_gif, width, height, None, progress_cb)
+        Self::resize_gif_range(
+            input_gif,
+            output_gif,
+            width,
+            height,
+            None,
+            None,
+            progress_cb,
+        )
     }
 
     /// Like [`Self::resize_gif`], keeping only frames shown inside `range` (`(start, end)` seconds).
     /// Frames straddling either edge are kept with their delay shortened to the visible part.
+    /// `crop` (`(x, y, width, height)` source pixels) is cut out of every frame before scaling.
     pub fn resize_gif_range(
         input_gif: &Path,
         output_gif: &Path,
         width: u32,
         height: u32,
+        crop: Option<(u32, u32, u32, u32)>,
         range: Option<(f64, f64)>,
         progress_cb: Option<&dyn Fn(f64)>,
     ) -> MediaResult<()> {
@@ -581,7 +591,10 @@ impl GifResizer {
             }
 
             frames.push(DecodedFrame {
-                canvas: canvas.clone(),
+                canvas: match crop {
+                    Some((x, y, w, h)) => image::imageops::crop_imm(&canvas, x, y, w, h).to_image(),
+                    None => canvas.clone(),
+                },
                 delay: frame.delay,
             });
             // Frame timing in hundredths of a second (GIF delay units).

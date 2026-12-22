@@ -1,6 +1,6 @@
 //! Multi-track Cairo timeline for the Video Editor (clips, zoom, speed, camera-hidden ranges,
 //! captions) with scrubbing, edge trimming (any clip, or the GIF in/out points), Shift+drag range
-//! selection with ripple cut, reordering, and 1×–20× timeline zoom.
+//! or button-placed range selection with ripple cut, reordering, and 1×–20× timeline zoom.
 
 use gtk4::gdk;
 use gtk4::glib;
@@ -34,6 +34,8 @@ pub trait TimelineHost {
     fn timeline_selection_changed(&self);
     /// Ends any pending coalesced undo group before a timeline gesture mutates state.
     fn timeline_flush_undo(&self);
+    /// Crop pressed: open the crop frame on the preview, or apply it when it is already open.
+    fn timeline_toggle_crop(&self);
     /// `+` pressed: pick a media file and insert it at the playhead.
     fn timeline_add_clip(&self);
     fn timeline_toast(&self, message: &str, is_error: bool);
@@ -162,7 +164,7 @@ enum Drag {
         start_edge: bool,
         origin: f64,
     },
-    /// Shift+drag range selection anchored at `anchor` seconds.
+    /// Range selection (Shift+drag, or dragging one of its edges) anchored at `anchor` seconds.
     Range {
         anchor: f64,
     },
@@ -190,11 +192,41 @@ struct TimelineInner {
     selected_caption: Cell<Option<Uuid>>,
     sel_kind: Cell<SelKind>,
     last_press: Cell<Option<(Instant, f64, f64)>>,
-    /// Selected time range (structural seconds) for Cut.
+    /// Selected time range (structural seconds) for Cut; change it with [`Self::set_range`].
     range: Cell<Option<(f64, f64)>>,
+    cut_btn: gtk4::Button,
+    crop_btn: gtk4::Button,
     size_label: gtk4::Label,
     zoom_label: gtk4::Label,
     pointer_x: Cell<f64>,
+}
+
+fn pill(label: &str, tip: &str) -> gtk4::Button {
+    let b = gtk4::Button::with_label(label);
+    b.add_css_class("snapshotty-pill");
+    b.set_tooltip_text(Some(tip));
+    b.set_focus_on_click(false);
+    b
+}
+
+/// Highlights a pill button while its tool is active.
+pub(super) fn set_pill_active(button: &gtk4::Button, active: bool) {
+    if active {
+        button.add_css_class("active");
+    } else {
+        button.remove_css_class("active");
+    }
+}
+
+/// Range the Cut button places when nothing is selected yet: 15 % of the visible timeline from the
+/// playhead, or up to the end when the playhead is close to it.
+fn default_cut_range(playhead: f64, duration: f64, visible: f64) -> Option<(f64, f64)> {
+    let len = (visible * 0.15).max(0.2).min(duration * 0.5);
+    if !len.is_finite() || len < TimelineClip::MIN_DURATION {
+        return None;
+    }
+    let start = playhead.clamp(0.0, duration - len);
+    Some((start, start + len))
 }
 
 /// Cairo timeline widget plus its header action bar.
@@ -282,6 +314,16 @@ impl TimelineView {
             sel_kind: Cell::new(SelKind::Clip),
             last_press: Cell::new(None),
             range: Cell::new(None),
+            cut_btn: pill(
+                "Cut",
+                "Cut a part out and close the gap (X). Press once to mark the part, drag its \
+                 yellow edges, then press again to remove it. Shift+drag on the timeline also \
+                 marks a part; Esc cancels.",
+            ),
+            crop_btn: pill(
+                "Crop",
+                "Crop the picture (C): drag the frame on the preview, then press Apply",
+            ),
             size_label,
             zoom_label,
             pointer_x: Cell::new(0.0),
@@ -364,13 +406,7 @@ impl TimelineView {
         let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         bar.set_margin_bottom(4);
 
-        let mk = |label: &str, tip: &str| -> gtk4::Button {
-            let b = gtk4::Button::with_label(label);
-            b.add_css_class("snapshotty-pill");
-            b.set_tooltip_text(Some(tip));
-            b.set_focus_on_click(false);
-            b
-        };
+        let mk = pill;
 
         let split = mk("Split", "Split the clip at the playhead (S)");
         let delete = mk(
@@ -387,11 +423,8 @@ impl TimelineView {
             "Cut everything after the playhead from this clip (O or ]). \
              You can also drag a clip's right edge.",
         );
-        let cut = mk(
-            "Cut Range",
-            "Remove the selected range and close the gap (X). \
-             Shift+drag on the timeline to select a range.",
-        );
+        let cut = self.inner.cut_btn.clone();
+        let crop = self.inner.crop_btn.clone();
         let add_clip = mk("+ Clip", "Insert a video clip at the playhead (+)");
         let add_zoom = mk("+ Zoom", "Add a zoom segment at the playhead");
         let add_speed = mk("+ Speed", "Add a speed segment at the playhead");
@@ -408,6 +441,8 @@ impl TimelineView {
         let t = self.clone();
         cut.connect_clicked(move |_| t.cut_range());
         let t = self.clone();
+        crop.connect_clicked(move |_| t.request_crop());
+        let t = self.clone();
         add_clip.connect_clicked(move |_| t.request_add_clip());
         let t = self.clone();
         add_zoom.connect_clicked(move |_| t.add_zoom());
@@ -417,7 +452,8 @@ impl TimelineView {
         hide_cam.connect_clicked(move |_| t.hide_camera());
 
         for b in [
-            &split, &trim_in, &trim_out, &cut, &delete, &add_clip, &add_zoom, &add_speed, &hide_cam,
+            &split, &trim_in, &trim_out, &cut, &crop, &delete, &add_clip, &add_zoom, &add_speed,
+            &hide_cam,
         ] {
             bar.append(b);
         }
@@ -469,24 +505,17 @@ impl TimelineView {
 
     /// Clears the Shift+drag range selection. Returns `true` when one was showing.
     pub fn clear_range(&self) -> bool {
-        let had = self.inner.range.take().is_some();
+        let had = self.inner.range.get().is_some();
         if had {
+            self.inner.set_range(None);
             self.inner.area.queue_draw();
         }
         had
     }
 
-    /// Ripple-deletes the selected range (zoom/speed segments shift with it).
+    /// Ripple-deletes the marked range (zoom/speed segments shift with it). Without one, marks a
+    /// range at the playhead for the user to adjust first.
     pub fn cut_range(&self) {
-        let Some((a, b)) = self.inner.range.get() else {
-            if let Some(h) = self.host() {
-                h.timeline_toast(
-                    "Shift+drag on the timeline to select the part to cut first.",
-                    true,
-                );
-            }
-            return;
-        };
         let is_gif = lock_state(&self.inner.state).is_gif;
         if is_gif {
             if let Some(h) = self.host() {
@@ -497,14 +526,50 @@ impl TimelineView {
             }
             return;
         }
+        let Some((a, b)) = self.inner.range.get() else {
+            self.mark_cut_range();
+            return;
+        };
         let removed = self.mutate(|st| st.cut_range((a, b), true).is_some());
-        self.inner.range.set(None);
+        self.inner.set_range(None);
         if removed {
             self.inner.sel_kind.set(SelKind::Clip);
             self.after_edit(true);
         } else if let Some(h) = self.host() {
             h.timeline_toast("Nothing to cut in the selected range.", true);
         }
+    }
+
+    fn mark_cut_range(&self) {
+        let range = {
+            let st = lock_state(&self.inner.state);
+            let dur = st.timeline_duration();
+            let visible = dur / st.timeline_viewport.zoom_level.max(1.0);
+            default_cut_range(st.playhead, dur, visible)
+        };
+        self.inner.set_range(range);
+        self.inner.area.queue_draw();
+        if let Some(h) = self.host() {
+            if range.is_some() {
+                h.timeline_toast(
+                    "Drag the yellow edges over the part to remove, then press Cut again.",
+                    false,
+                );
+            } else {
+                h.timeline_toast("This video is too short to cut.", true);
+            }
+        }
+    }
+
+    pub fn request_crop(&self) {
+        if let Some(h) = self.host() {
+            h.timeline_toggle_crop();
+        }
+    }
+
+    /// Highlights the Crop button while the crop frame is open.
+    pub fn set_crop_active(&self, active: bool) {
+        set_pill_active(&self.inner.crop_btn, active);
     }
 
     /// Updates the live output file-size estimate and timeline zoom label.
@@ -745,6 +810,27 @@ impl TimelineInner {
         self.host.upgrade()
     }
 
+    fn set_range(&self, range: Option<(f64, f64)>) {
+        self.range.set(range);
+        set_pill_active(&self.cut_btn, range.is_some());
+    }
+
+    /// Edge of the marked range under `x`, as the time of the *opposite* edge (which stays put
+    /// while this one is dragged).
+    fn range_edge_anchor(&self, st: &VideoEditorState, x: f64) -> Option<f64> {
+        let (a, b) = self.range.get()?;
+        let vp = &st.timeline_viewport;
+        let da = (vp.x_for_time(a) - vp.scroll_offset - x).abs();
+        let db = (vp.x_for_time(b) - vp.scroll_offset - x).abs();
+        if da.min(db) > EDGE_PX {
+            None
+        } else if da < db {
+            Some(b)
+        } else {
+            Some(a)
+        }
+    }
+
     fn draw(&self, cr: &cairo::Context, w: i32, h: i32) {
         let width = f64::from(w);
         let height = f64::from(h);
@@ -955,7 +1041,7 @@ impl TimelineInner {
             }
         }
 
-        // Range selection (Shift+drag)
+        // Range marked for Cut
         if let Some((a, b)) = self.range.get() {
             let (x0, x1) = (xt(a), xt(b));
             set_rgba(cr, 0.98, 0.80, 0.25, 0.16);
@@ -968,14 +1054,23 @@ impl TimelineInner {
                 cr.line_to(x, height);
             }
             let _ = cr.stroke();
+            // Grips: both edges can be dragged.
             set_rgba(cr, 0.98, 0.80, 0.25, 1.0);
+            for x in [x0, x1] {
+                rounded(cr, x - 3.0, height * 0.5 - 14.0, 6.0, 28.0, 3.0);
+                let _ = cr.fill();
+            }
+            // On a solid strip, so the ruler's own labels never show through.
+            cr.rectangle(x0, 0.0, x1 - x0, RULER_H - 6.0);
+            let _ = cr.fill();
+            set_rgba(cr, 0.08, 0.07, 0.02, 1.0);
             draw_label(
                 cr,
                 &format!("Cut {}  (X)", format_time(b - a, true)),
-                x0 + 4.0,
-                RULER_H - 9.0,
+                x0 + 9.0,
+                RULER_H - 11.0,
                 10.0,
-                (x1 - x0 - 6.0).max(0.0),
+                (x1 - x0 - 11.0).max(0.0),
             );
         }
 
@@ -1223,6 +1318,7 @@ impl TimelineInner {
         let name = {
             let st = lock_state(&self.state);
             match self.hit_test(&st, x, y) {
+                _ if self.range_edge_anchor(&st, x).is_some() => "ew-resize",
                 Hit::Clip(_, Part::Start | Part::End)
                 | Hit::GifEdge(_)
                 | Hit::Zoom(_, Part::Start | Part::End)
@@ -1288,17 +1384,24 @@ impl TimelineInner {
             st.timeline_viewport.set_geometry(w, dur);
             let hit = self.hit_test(&st, x, y);
             let t = Self::time_at(&st, x).clamp(0.0, dur);
-            // Any plain click drops the range selection; Shift+drag starts a new one.
-            if self.range.take().is_some() {
+            // The marked range's edges are draggable and scrubbing on the ruler keeps it; any other
+            // plain click drops it. Shift+drag starts a new one.
+            let range_anchor = (!shift).then(|| self.range_edge_anchor(&st, x)).flatten();
+            if range_anchor.is_none() && (shift || hit != Hit::Ruler) && self.range.get().is_some()
+            {
+                self.set_range(None);
                 selection_changed = true;
             }
-            let hit = if shift { Hit::Nothing } else { hit };
-            if shift {
+            let on_range = shift || range_anchor.is_some();
+            let hit = if on_range { Hit::Nothing } else { hit };
+            if let Some(anchor) = range_anchor {
+                new_drag = Drag::Range { anchor };
+            } else if shift {
                 new_drag = Drag::Range { anchor: t };
                 seek_to = Some(t);
             }
             match hit {
-                Hit::Nothing if shift => {}
+                Hit::Nothing if on_range => {}
                 Hit::GifEdge(start_edge) => {
                     let (ts, te) = st.gif_trim();
                     st.begin_undo_group();
@@ -1453,7 +1556,7 @@ impl TimelineInner {
                     let t = Self::time_at(&st, (sx + ox).clamp(0.0, f64::from(self.area.width())))
                         .clamp(0.0, dur);
                     let (a, b) = if t < anchor { (t, anchor) } else { (anchor, t) };
-                    self.range.set((b - a >= 0.05).then_some((a, b)));
+                    self.set_range((b - a >= 0.05).then_some((a, b)));
                     seek_to = Some(t);
                 }
                 Drag::GifTrim { start_edge, origin } => {
@@ -1587,4 +1690,23 @@ fn draw_trim_handles(cr: &cairo::Context, x0: f64, x1: f64, row: &RowRect, selec
 fn trim_float(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_cut_range;
+
+    #[test]
+    fn the_cut_button_marks_a_part_inside_the_video() {
+        // From the playhead, 15 % of what is visible.
+        assert_eq!(default_cut_range(20.0, 100.0, 100.0), Some((20.0, 35.0)));
+        // Zoomed in: a shorter part.
+        assert_eq!(default_cut_range(20.0, 100.0, 10.0), Some((20.0, 21.5)));
+        // At the end it is placed before the playhead instead of outside the video.
+        assert_eq!(default_cut_range(100.0, 100.0, 100.0), Some((85.0, 100.0)));
+        // Never the whole of a short video, and nothing when there is no room for a cut.
+        assert_eq!(default_cut_range(0.0, 0.3, 0.3), Some((0.0, 0.15)));
+        assert_eq!(default_cut_range(0.0, 0.1, 0.1), None);
+        assert_eq!(default_cut_range(0.0, 0.0, 0.0), None);
+    }
 }

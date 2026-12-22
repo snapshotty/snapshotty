@@ -53,7 +53,7 @@ Linux power users shouldn't have to stitch together five separate tools to captu
 
 ### Screen Recording & Studio Video Editor (`snapshotty-video`)
 - **PipeWire/GStreamer & FFmpeg Recording** for area, window, or full display at 30/60 FPS with optional system audio, microphone, live recording HUD, pause/resume, and live annotation pen.
-- **Non-Destructive 3-Axis Timeline** — split, trim, rearrange clips, and full 50-step undo history with persistent sessions.
+- **Non-Destructive 3-Axis Timeline** — split, trim, cut, crop, rearrange clips, and full 50-step undo history with persistent sessions.
 - **Smart Auto-Zoom v2 & Follow-Mouse Camera** — cursor and click telemetry drive smooth spline zooms and dynamic framing.
 - **Studio Polish** — shutter-angle camera & cursor motion blur, custom cursor styling & click sounds, Picture-in-Picture (PiP) webcam overlay, SRT/VTT captions, audio enhancement, and optimized animated GIF export.
 

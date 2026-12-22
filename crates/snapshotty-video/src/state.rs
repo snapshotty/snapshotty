@@ -13,6 +13,7 @@ use snapshotty_db::{
 };
 use uuid::Uuid;
 
+use crate::crop::{CropPixels, VideoCrop};
 use crate::session_store::{VideoEditorSessionData, VideoEditorSessionStore};
 use crate::studio::{
     CameraHiddenRange, CaptionSegment, ClickSoundSynthesizer, SpeedSegment, SubtitleCue,
@@ -686,6 +687,13 @@ pub enum EditorAction {
         new_width: u32,
         new_height: u32,
     },
+    /// Crop change; GIFs also carry their output size, which follows the cropped frame.
+    UpdateCrop {
+        old: Option<Rect>,
+        new: Option<Rect>,
+        old_gif_size: (u32, u32),
+        new_gif_size: (u32, u32),
+    },
     Group(Vec<EditorAction>),
 }
 
@@ -708,6 +716,7 @@ struct BaselineSnapshot {
     captions: VideoEditorCaptions,
     gif_target_dimensions: (u32, u32),
     gif_trim: (f64, f64),
+    crop: Option<Rect>,
 }
 
 /// Complete authoring state for the Snapshotty Video Editor.
@@ -753,6 +762,8 @@ pub struct VideoEditorState {
     pub canvas_effects: CanvasEffects,
     pub export_settings: ExportSettings,
     pub is_muted: bool,
+    /// Kept part of the picture in normalized full-frame coordinates; `None` keeps all of it.
+    crop: Option<Rect>,
 
     pub recording_metadata: Option<RecordingMetadata>,
     pub cursor_settings: VideoEditorCursorSettings,
@@ -905,6 +916,7 @@ impl VideoEditorState {
             captions: captions.clone(),
             gif_target_dimensions: gif_dims,
             gif_trim: (0.0, probe.duration_seconds),
+            crop: None,
         };
 
         let mut viewport = TimelineViewport::default();
@@ -944,6 +956,7 @@ impl VideoEditorState {
             canvas_effects,
             export_settings,
             is_muted: false,
+            crop: None,
             recording_metadata,
             cursor_settings,
             camera_settings,
@@ -1039,8 +1052,11 @@ impl VideoEditorState {
         if let Some(blur) = session.motion_blur_settings {
             self.motion_blur_settings = blur;
         }
+        self.crop = session
+            .crop
+            .and_then(|c| VideoCrop::normalized(c, self.natural_size));
         if self.is_gif {
-            let sz = self.export_settings.export_size(self.natural_size);
+            let sz = self.export_settings.export_size(self.content_size());
             self.gif_target_dimensions = (sz.width.round() as u32, sz.height.round() as u32);
             if let Some((start, end)) = session.gif_trim
                 && start.is_finite()
@@ -1786,12 +1802,13 @@ impl VideoEditorState {
     pub fn camera_state_at(&self, timeline_time: f64) -> VideoEditorCameraState {
         VideoEditorAutoFocusEngine::resolved_camera_state(
             timeline_time,
-            &self.zoom_segments,
+            &self.framed_zoom_segments(),
             &self.mapped_auto_focus_paths,
             self.zoom_transition_duration,
         )
     }
 
+    /// Follow-mouse camera path in source time, expressed in the cropped frame.
     pub fn auto_focus_source_path(&self, zoom_id: Uuid) -> &[AutoFocusCameraSample] {
         self.auto_focus_source_paths
             .get(&zoom_id)
@@ -1968,7 +1985,7 @@ impl VideoEditorState {
         let old = std::mem::replace(&mut self.export_settings, settings.clone());
         self.is_muted = self.export_settings.audio_mode == AudioMode::Mute;
         if self.is_gif {
-            let sz = self.export_settings.export_size(self.natural_size);
+            let sz = self.export_settings.export_size(self.content_size());
             self.gif_target_dimensions = (sz.width.round() as u32, sz.height.round() as u32);
         }
         self.refresh_unsaved_changes();
@@ -2144,6 +2161,96 @@ impl VideoEditorState {
         )
     }
 
+    // -------------------------------------------------------------------------
+    // Crop
+    // -------------------------------------------------------------------------
+
+    /// Kept part of the picture (normalized full-frame coordinates), `None` when uncropped.
+    pub fn crop(&self) -> Option<Rect> {
+        self.crop
+    }
+
+    /// Active crop as even source pixels.
+    pub fn crop_pixels(&self) -> Option<CropPixels> {
+        let full = VideoEditorExportLayout::even_size(self.natural_size);
+        self.crop
+            .map(|c| VideoCrop::pixels(c, full.width as u32, full.height as u32))
+    }
+
+    /// Size of the picture after cropping: what export presets and zooms work on.
+    pub fn content_size(&self) -> Size {
+        self.crop_pixels().map_or(self.natural_size, |c| {
+            Size::new(f64::from(c.width), f64::from(c.height))
+        })
+    }
+
+    /// Crops the picture (`None` or a full-frame rectangle removes the crop). Returns `true` when
+    /// anything changed.
+    pub fn set_crop(&mut self, crop: Option<Rect>) -> bool {
+        if crop.is_some_and(|c| !VideoCrop::is_finite(c)) {
+            return false;
+        }
+        let new = crop.and_then(|c| VideoCrop::normalized(c, self.natural_size));
+        if new == self.crop {
+            return false;
+        }
+        let old_content = self.content_size();
+        let old_gif_size = self.gif_target_dimensions;
+        let old = std::mem::replace(&mut self.crop, new);
+        if self.is_gif {
+            self.set_gif_size(self.gif_size_after_crop(old_content));
+        }
+        self.rebuild_auto_focus_paths();
+        self.refresh_unsaved_changes();
+        self.record_action(EditorAction::UpdateCrop {
+            old,
+            new,
+            old_gif_size,
+            new_gif_size: self.gif_target_dimensions,
+        });
+        true
+    }
+
+    fn gif_size_after_crop(&self, old_content: Size) -> (u32, u32) {
+        let content = self.content_size();
+        let size = match self.export_settings.dimension_preset {
+            ExportDimensionPreset::Original => content,
+            // A typed-in size keeps its scale instead of stretching the cropped picture.
+            ExportDimensionPreset::Custom => {
+                let (w, h) = self.gif_target_dimensions;
+                Size::new(
+                    f64::from(w) * content.width / old_content.width.max(1.0),
+                    f64::from(h) * content.height / old_content.height.max(1.0),
+                )
+            }
+            _ => self.export_settings.export_size(content),
+        };
+        (
+            size.width.round().max(1.0) as u32,
+            size.height.round().max(1.0) as u32,
+        )
+    }
+
+    fn set_gif_size(&mut self, (width, height): (u32, u32)) {
+        self.gif_target_dimensions = (width, height);
+        if self.export_settings.dimension_preset == ExportDimensionPreset::Custom {
+            self.export_settings.custom_width = width;
+            self.export_settings.custom_height = height;
+        }
+    }
+
+    /// Zoom segments with their focus points expressed in the cropped frame.
+    pub fn framed_zoom_segments(&self) -> Vec<ZoomSegment> {
+        match self.crop {
+            Some(crop) => self
+                .zoom_segments
+                .iter()
+                .map(|z| VideoCrop::map_zoom(z, crop))
+                .collect(),
+            None => self.zoom_segments.clone(),
+        }
+    }
+
     pub fn set_gif_target_dimensions(&mut self, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
@@ -2205,7 +2312,7 @@ impl VideoEditorState {
             return 0;
         }
         let trim_ratio = self.output_duration() / self.duration;
-        let content_size = self.export_settings.export_size(self.natural_size);
+        let content_size = self.export_settings.export_size(self.content_size());
         let has_bg = !matches!(
             self.canvas_effects.background,
             snapshotty_annotate::BackgroundStyle::None
@@ -2529,6 +2636,24 @@ impl VideoEditorState {
                     new_height: old_height,
                 }
             }
+            EditorAction::UpdateCrop {
+                old,
+                new,
+                old_gif_size,
+                new_gif_size,
+            } => {
+                self.crop = old;
+                if self.is_gif {
+                    self.set_gif_size(old_gif_size);
+                }
+                self.rebuild_auto_focus_paths();
+                EditorAction::UpdateCrop {
+                    old: new,
+                    new: old,
+                    old_gif_size: new_gif_size,
+                    new_gif_size: old_gif_size,
+                }
+            }
             EditorAction::Group(actions) => {
                 let reverted: Vec<EditorAction> = actions
                     .into_iter()
@@ -2562,6 +2687,7 @@ impl VideoEditorState {
             captions: self.captions.clone(),
             gif_target_dimensions: self.gif_target_dimensions,
             gif_trim: (self.gif_trim_start, self.gif_trim_end),
+            crop: self.crop,
         }
     }
 
@@ -2569,7 +2695,8 @@ impl VideoEditorState {
         if self.is_gif {
             self.has_unsaved_changes = self.gif_target_dimensions
                 != self.baseline.gif_target_dimensions
-                || (self.gif_trim_start, self.gif_trim_end) != self.baseline.gif_trim;
+                || (self.gif_trim_start, self.gif_trim_end) != self.baseline.gif_trim
+                || self.crop != self.baseline.crop;
             return;
         }
         self.has_unsaved_changes = self.current_snapshot() != self.baseline;
@@ -2589,8 +2716,12 @@ impl VideoEditorState {
 
     fn rebuild_auto_focus_paths(&mut self) {
         self.auto_focus_source_paths.clear();
-        if let Some(meta) = &self.recording_metadata {
-            for seg in &self.zoom_segments {
+        if let Some(meta) = &self.recording_metadata
+            && self.zoom_segments.iter().any(ZoomSegment::is_auto_mode)
+        {
+            let cropped = self.crop.map(|c| VideoCrop::map_mouse_metadata(meta, c));
+            let meta = cropped.as_ref().unwrap_or(meta);
+            for seg in &self.framed_zoom_segments() {
                 if seg.is_auto_mode() {
                     let path = VideoEditorAutoFocusEngine::build_path(meta, seg);
                     self.auto_focus_source_paths.insert(seg.id, path);

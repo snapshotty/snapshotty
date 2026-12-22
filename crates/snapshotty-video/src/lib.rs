@@ -2,6 +2,7 @@
 //! shutter-angle motion blur, Studio cursor/camera/caption layers, session persistence,
 //! and FFmpeg + Cairo/Pango export pipeline.
 
+pub mod crop;
 pub mod exporter;
 pub mod session_store;
 pub mod smart_zoom;
@@ -10,6 +11,7 @@ pub mod studio;
 pub mod timeline;
 pub mod zoom_autofocus;
 
+pub use crop::{CropHandle, CropPixels, VideoCrop};
 pub use exporter::{
     RecordingAudioCompatibilityExporter, StudioFlattenExporter, VideoEditorExporter,
     build_atempo_filter_chain,

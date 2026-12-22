@@ -16,7 +16,7 @@ use snapshotty_annotate::background::{
 use snapshotty_core::{Rect, Size};
 use snapshotty_video::AutoFocusCameraSample;
 use snapshotty_video::{
-    CameraLayer, CaptionRenderer, CursorLayer, MediaProbeInfo, MotionBlurEngine,
+    CameraLayer, CaptionRenderer, CursorLayer, MediaProbeInfo, MotionBlurEngine, VideoCrop,
     VideoEditorAutoFocusEngine, VideoEditorCameraState, VideoEditorCaptionSettings,
     VideoEditorMotionBlurSettings, ZoomCalculator, ZoomSegment,
 };
@@ -69,6 +69,8 @@ pub struct FrameJob {
     pub is_primary: bool,
     pub camera_state: VideoEditorCameraState,
     pub zoom: Arc<ZoomContext>,
+    /// Kept part of the picture (normalized); the zoom context is already relative to it.
+    pub crop: Option<Rect>,
     pub canvas: Option<CanvasEffects>,
     pub cursor: Option<Arc<CursorLayer>>,
     pub camera_overlay: Option<Arc<CameraOverlay>>,
@@ -409,7 +411,7 @@ impl Compositor {
         camera_frame: Option<RgbaImage>,
     ) -> Result<RgbaImage> {
         let (fw, fh) = frame.dimensions();
-        let size = Size::new(f64::from(fw), f64::from(fh));
+        let mut size = Size::new(f64::from(fw), f64::from(fh));
 
         if job.is_primary
             && let Some(cursor) = &job.cursor
@@ -418,6 +420,13 @@ impl Compositor {
             frame = with_cairo(&frame, |cr| {
                 cursor.draw_at_source_time(cr, job.source_time, size, job.frame_duration)
             })?;
+        }
+
+        // Same order as the export: cursor, crop, zoom, overlays.
+        if let Some(crop) = job.crop {
+            let c = VideoCrop::pixels(crop, fw, fh);
+            frame = image::imageops::crop_imm(&frame, c.x, c.y, c.width, c.height).to_image();
+            size = Size::new(f64::from(c.width), f64::from(c.height));
         }
 
         frame = apply_zoom(frame, job);

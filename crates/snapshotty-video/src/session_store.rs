@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snapshotty_annotate::{CanvasEffects, PersistedFileSignature};
-use snapshotty_core::SnapshottyPaths;
+use snapshotty_core::{Rect, SnapshottyPaths};
 use snapshotty_db::RecordingMetadata;
 use uuid::Uuid;
 
@@ -44,6 +44,8 @@ pub struct VideoEditorSessionData {
     pub motion_blur_settings: Option<VideoEditorMotionBlurSettings>,
     /// GIF in/out points `(start, end)` in seconds (GIF sessions only).
     pub gif_trim: Option<(f64, f64)>,
+    /// Kept part of the picture in normalized full-frame coordinates.
+    pub crop: Option<Rect>,
 }
 
 impl VideoEditorSessionData {
@@ -67,6 +69,7 @@ impl VideoEditorSessionData {
             captions: (!state.captions.is_empty()).then(|| state.captions.clone()),
             motion_blur_settings: Some(state.motion_blur_settings),
             gif_trim: state.is_gif.then(|| state.gif_trim()),
+            crop: state.crop(),
         }
     }
 }
@@ -93,6 +96,8 @@ pub struct PersistedVideoEditorEditState {
     pub motion_blur_settings: Option<VideoEditorMotionBlurSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gif_trim: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Rect>,
 }
 
 impl From<&VideoEditorSessionData> for PersistedVideoEditorEditState {
@@ -110,6 +115,7 @@ impl From<&VideoEditorSessionData> for PersistedVideoEditorEditState {
             captions: data.captions.clone(),
             motion_blur_settings: data.motion_blur_settings,
             gif_trim: data.gif_trim,
+            crop: data.crop,
         }
     }
 }
@@ -153,6 +159,7 @@ impl PersistedVideoEditorSession {
             captions: self.edit_state.captions,
             motion_blur_settings: self.edit_state.motion_blur_settings,
             gif_trim: self.edit_state.gif_trim,
+            crop: self.edit_state.crop,
         }
     }
 }

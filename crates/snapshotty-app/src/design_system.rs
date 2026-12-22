@@ -197,6 +197,12 @@ pub fn build_liquid_glass_css(dark_mode: bool, glass: bool) -> String {
             background-color: rgba(128, 134, 150, 0.26);
             border-color: {rim_hi};
         }}
+        button.snapshotty-pill.active {{
+            background-color: #4F46E5;
+            background-image: linear-gradient(135deg, #6366F1, #4F46E5);
+            border-color: rgba(255, 255, 255, 0.28);
+            color: #FFFFFF;
+        }}
         button.snapshotty-pill-primary {{
             border-radius: 999px;
             padding: 5px 16px;
